@@ -5,8 +5,8 @@ import { PRIVACY_CONTACT } from "./contact";
 // Privacy policy for GRAHA.
 //
 // Every statement here was written against the code as of the date below
-// (createChart, profiles, graha-ai + feedback routes, rateLimit, PlaceSearch,
-// the kx_owner cookie). If any of those change, update this page too.
+// (createChart, profiles, graha-ai + feedback routes, rateLimit, analytics,
+// PlaceSearch, the kx_owner cookie). If any of those change, update this page too.
 //
 // LEGAL REVIEW RECOMMENDED: this is a plain-language draft, not legal advice.
 // Have a lawyer familiar with India's Digital Personal Data Protection Act
@@ -185,9 +185,16 @@ export default function PrivacyPage() {
               <B>IP address.</B> Used to limit how many requests can be made in a short time, to
               stop abuse.
             </li>
+            <li>
+              <B>Anonymous usage counts.</B> We count four things, with no name, birth details,
+              chart contents, IP address or other identifier attached: a chart created, a first
+              question asked to Graha AI, how fast the first word of a Graha AI answer arrives, and
+              a return visit to a chart first created at least 7 days ago. No analytics provider is
+              connected yet, so these counts stay on our own servers and are sent nowhere.
+            </li>
           </List>
           <P>
-            We do not use advertising or analytics trackers.
+            We do not use advertising trackers. We do not use analytics cookies.
           </P>
           <P>
             If you create a chart for someone else, such as a family member, please make sure they
@@ -201,6 +208,7 @@ export default function PrivacyPage() {
             <li>To remember your saved charts on this browser, so you can come back to them.</li>
             <li>To suggest questions that match the interests you picked.</li>
             <li>To answer your questions in Graha AI.</li>
+            <li>To count, in aggregate, how GRAHA is used, so we know what to improve.</li>
             <li>
               To improve GRAHA. Ratings, and the answers they relate to, help us find weak answers and
               gaps in what Graha AI knows.
@@ -276,6 +284,10 @@ export default function PrivacyPage() {
             <li>
               <B>Rate limit records</B> (your cookie ID or IP address, with a request count): short
               lived. Old records are cleared automatically, usually within about a day.
+            </li>
+            <li>
+              <B>Anonymous usage counts:</B> no analytics provider is connected yet, so these counts
+              are not sent anywhere or stored by anyone else.
             </li>
             <li>
               <B>The cookie:</B> 5 years in your browser, unless you clear it sooner.
