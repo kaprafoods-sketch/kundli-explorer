@@ -9,7 +9,9 @@ const nextConfig: NextConfig = {
   },
 
   // sweph is a native Node addon — must run in Node runtime, not Edge
-  serverExternalPackages: ["sweph"],
+  // geo-tz is external too: when bundled, Turbopack rewrites its __dirname
+  // to "/ROOT/..." and every timezone lookup fails with ENOENT on Vercel.
+  serverExternalPackages: ["sweph", "geo-tz"],
 
   // Silence the turbopack/webpack mismatch warning
   turbopack: {},

@@ -31,6 +31,8 @@ if (!process.env.GEO_TZ_DATA_PATH && process.env.NEXT_RUNTIME !== "edge") {
     const entry = loadCjs.resolve("geo-tz");
     process.env.GEO_TZ_DATA_PATH = path.join(path.dirname(entry), "..", "data");
   } catch {
-    // Leave unset; geo-tz will raise its own descriptive error.
+    // Package not resolvable (e.g. bundled into a serverless function):
+    // fall back to where file tracing puts the data relative to the app root.
+    process.env.GEO_TZ_DATA_PATH = path.join(process.cwd(), "node_modules", "geo-tz", "data");
   }
 }
