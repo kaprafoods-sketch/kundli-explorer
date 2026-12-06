@@ -62,7 +62,7 @@ Tables used by the app:
 | `public."TutorMessage"` | GRAHA AI conversation history and per-message feedback |
 | `public.rate_limit` | Shared rate-limit counters, written by `public.rate_limit_hit()` |
 
-Apply every file in `supabase/migrations/` in filename order (Supabase SQL editor, `supabase db push`, or the Supabase MCP). Currently that is `20261206_rate_limit.sql`, which creates `public.rate_limit` (RLS on, no policies) and the `security definer` function `public.rate_limit_hit`, executable only by `service_role`, and `20261206_enable_rls.sql`, which turns RLS on (no policies) for `Chart` and `TutorMessage`. Both are already applied to the live project.
+Apply every file in `supabase/migrations/` in filename order (Supabase SQL editor, `supabase db push`, or the Supabase MCP). Currently that is `20261206_rate_limit.sql`, which creates `public.rate_limit` (RLS on, no policies) and the `security definer` function `public.rate_limit_hit`, executable only by `service_role`, and `20261206_enable_rls.sql`, which turns RLS on (no policies) for `Chart` and `TutorMessage`. `20261206_rate_limit.sql` is applied to the live project. `20261206_enable_rls.sql` was applied and then rolled back the same day: production's `SUPABASE_SERVICE_KEY` turned out not to be the service-role key, so RLS blocked every insert. Re-apply it once the real service-role key is set in Vercel.
 
 Notes:
 
@@ -132,7 +132,8 @@ Other suites: `computeChart.test.ts` (same reference chart through the real engi
 ## Launch checklist
 
 - [ ] **Swiss Ephemeris licence (blocker).** `sweph` is AGPL / commercial dual-licensed. AGPL obligations apply to any public network deployment, paid or free, not just once the app is monetised. Before going public, pick one: publish the full source under AGPL, buy the Astrodienst commercial licence, or replace the engine. See `LICENSING.md`.
-- [x] **RLS enabled** on `public."Chart"` and `public."TutorMessage"` with no policies (6 Dec 2026). The app only uses the service-role key server-side, which bypasses RLS; the anon key can no longer read birth data.
+- [ ] **Fix `SUPABASE_SERVICE_KEY` in Vercel, then enable RLS.** On 6 Dec 2026 the production value was not the service-role key (inserts failed with RLS error 42501 and `rate_limit_hit` was denied). Replace it with the service_role / secret key, redeploy, then apply `supabase/migrations/20261206_enable_rls.sql`.
+- [ ] **Fix `GEMINI_API_KEY` in Vercel.** On 6 Dec 2026 Google rejected the production value (401, ACCESS_TOKEN_TYPE_UNSUPPORTED): it is not a Gemini API key. Create one at aistudio.google.com/app/apikey.
 - [ ] **Privacy page:** fill in every placeholder on `/privacy` before launch.
 - [ ] **Vercel env vars:** `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GEMINI_API_KEY` set for Production and Preview.
 - [ ] **Gemini model responds:** with the key set, send one GRAHA AI message on a saved chart and confirm a streamed answer (not a 404 / model-not-found). Change `GEMINI_MODEL` in `lib/gemini.ts` if Google has retired it.
