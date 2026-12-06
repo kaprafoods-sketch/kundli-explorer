@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { cookies } from "next/headers";
-import { getGemini, GEMINI_MODEL } from "@/lib/gemini";
+import { getGemini, GEMINI_MODEL, GEMINI_THINKING_LEVEL } from "@/lib/gemini";
 import { supabase, abortSignalAfter, SUPABASE_QUERY_TIMEOUT_MS } from "@/lib/supabase";
 import type { ChartRow } from "@/lib/types";
 import { kb } from "@/lib/kb";
@@ -25,6 +25,12 @@ import type { NatalChart } from "@/lib/astro/computeChart";
 import type { GrahaId } from "@/lib/kb";
 
 export const runtime = "nodejs";
+
+// Safety rail, not a target: a short tutor answer should finish in under 15s.
+// 60 is the most Vercel Hobby allows (1-60), and it stays valid if the project
+// is on Fluid compute (300s ceiling). A request that still runs past 60s fails
+// fast instead of hanging for minutes.
+export const maxDuration = 60;
 
 // ── System prompt ─────────────────────────────────────────────────────────────
 
@@ -274,7 +280,13 @@ export async function POST(req: NextRequest) {
   const response = await ai.models.generateContentStream({
     model: GEMINI_MODEL,
     contents,
-    config: { systemInstruction, maxOutputTokens: 1024 },
+    config: {
+      systemInstruction,
+      maxOutputTokens: 1024,
+      // LOW thinking: the prompt already carries the composed interpretation,
+      // so the model answers from it instead of reasoning at length first.
+      thinkingConfig: { thinkingLevel: GEMINI_THINKING_LEVEL },
+    },
   });
 
   let fullReply = "";
