@@ -137,13 +137,13 @@ export default function PrivacyPage() {
             How GRAHA handles your data
           </h1>
           <p style={{ margin: "12px 0 0", fontSize: "0.9rem", color: "var(--muted)" }}>
-            Last updated: {LAST_UPDATED}
+            Last updated:{" "}{LAST_UPDATED}
           </p>
         </header>
 
         <div style={{ marginTop: 24, display: "flex", flexDirection: "column", gap: 12 }}>
           <P>
-            GRAHA is an educational Vedic astrology app run by {operatorName} (&quot;we&quot;, &quot;us&quot;).
+            GRAHA is an educational Vedic astrology app run by{" "}{operatorName} (&quot;we&quot;, &quot;us&quot;).
             This page explains what we collect, why we collect it, who else handles it, and how you
             can see, change or delete it.
           </P>
@@ -301,7 +301,7 @@ export default function PrivacyPage() {
 
         <Section id="delete" title="How to delete your data">
           <P>
-            <B>In the app:</B> open GRAHA in the same browser you used to create the chart. On the
+            <B>In the app:</B>{" "}open GRAHA in the same browser you used to create the chart. On the
             home page, under My Kundlis, tap the ✕ on the chart&apos;s card, then tap &quot;Yes,
             delete&quot;. This permanently removes the chart and its Graha AI chat from our database.
           </P>
@@ -382,14 +382,14 @@ export default function PrivacyPage() {
           <P>
             {operatorName}
             <br />
-            Grievance Officer: {grievanceOfficer}
+            Grievance Officer:{" "}{grievanceOfficer}
             <br />
             Email:{" "}
             <a href={mailto} style={linkStyle}>
               {email}
             </a>
             <br />
-            Address: {postalAddress}
+            Address:{" "}{postalAddress}
           </P>
         </Section>
 
