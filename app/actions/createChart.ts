@@ -56,7 +56,7 @@ export async function createChartAction(formData: FormData) {
   // like the validation errors below (no Retry-After transport here; the
   // message carries the wait instruction).
   const rlCookieJar = await cookies();
-  const rl = checkRateLimit(
+  const rl = await checkRateLimit(
     rateLimitKey(
       CREATE_CHART_RATE_LIMIT.prefix,
       rlCookieJar.get("kx_owner")?.value,

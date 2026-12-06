@@ -1,23 +1,42 @@
 /**
- * Minimal in-memory sliding-window rate limiter (Task P5).
+ * Rate limiter for the Graha AI chat endpoint and chart creation (Task P5).
  *
- * Threat model: the Graha AI chat endpoint streams user input to Gemini with
- * no input cap and no throttle — a pasted 100k-char message is a large token
- * bill per request, repeatable without limit. `createChartAction` similarly
- * does unthrottled ephemeris compute + DB inserts. This file provides a
- * small, dependency-free counter to bound both.
+ * Threat model: the Graha AI chat endpoint streams user input to Gemini, so
+ * every request is a token bill; without a throttle anyone can run that bill
+ * up. `createChartAction` similarly does ephemeris compute + DB inserts.
+ * This file bounds both, keyed by `rateLimitKey(prefix, ownerToken, ip)`.
  *
- * ── SINGLE-INSTANCE LIMITER ───────────────────────────────────────────────
- * Counts live in process memory: they reset on every server restart and each
- * instance of a multi-instance / serverless deployment keeps its own count
- * (effective limit = max × instances, or never fires on serverless). This is
- * proportionate for a personal project; a future agent should swap the body
- * of `checkRateLimit` for a shared store (e.g. Upstash Ratelimit) before
- * deploying to more than one instance. The public API is designed to make
- * that swap painless: callers only depend on `checkRateLimit(key, limit,
- * windowMs) -> { allowed, retryAfter }`.
+ * ── SHARED LIMITER (Supabase), IN-MEMORY FALLBACK ─────────────────────────
+ * On Vercel serverless each request may land on a different (or fresh)
+ * instance, so counts kept in process memory effectively never fire. The
+ * primary store is therefore Postgres: `checkRateLimit` calls the
+ * `rate_limit_hit(p_key, p_limit, p_window_ms)` function (see
+ * supabase/migrations/20261206_rate_limit.sql) through the service-role
+ * client. That function is a FIXED-window counter: one row per key holding
+ * `window_start` + `hits`, reset when the window has elapsed, so all
+ * instances share one count. It returns `{ allowed, retry_after }`. Note a
+ * fixed window can admit up to 2 × limit across a window boundary, and
+ * (unlike the memory limiter) denied hits are counted too; neither matters
+ * for abuse prevention.
+ *
+ * The RPC gets a short budget (RATE_LIMIT_RPC_TIMEOUT_MS). If Supabase is
+ * not configured (local dev, tests), or the RPC errors, times out or returns
+ * an unexpected shape, the call falls back to the in-process sliding-window
+ * limiter below. The limiter never fails open: there is always a limit,
+ * at worst a per-instance one. Fallbacks are logged with console.warn,
+ * throttled to once per minute per instance, without keys or secrets.
+ *
+ * Public API: `await checkRateLimit(key, limit, windowMs)` ->
+ * `{ allowed, retryAfter }` (retryAfter in seconds, 0 when allowed).
  * ──────────────────────────────────────────────────────────────────────────
  */
+
+// NOTE: `@/lib/supabase` (service-role client) is loaded with a dynamic
+// import inside checkRateLimit, never statically: "use client" code
+// (GrahaAIChat) imports MAX_GRAHA_MESSAGE_CHARS from this module, and a
+// static import would drag the server-only Supabase module into the client
+// module graph.
+type SupabaseModule = typeof import("@/lib/supabase");
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -54,12 +73,13 @@ function sweep(now: number) {
 }
 
 /**
- * Sliding-window check. Returns `{ allowed: true, retryAfter: 0 }` and
- * records the hit when the key is under its limit; otherwise returns
- * `{ allowed: false, retryAfter }` without recording the hit, so a blocked
- * caller can't extend its own lockout by hammering.
+ * In-memory sliding-window check (fallback limiter; per instance only).
+ * Returns `{ allowed: true, retryAfter: 0 }` and records the hit when the
+ * key is under its limit; otherwise returns `{ allowed: false, retryAfter }`
+ * without recording the hit, so a blocked caller can't extend its own
+ * lockout by hammering.
  */
-export function checkRateLimit(
+function checkMemoryRateLimit(
   key: string,
   limit: number,
   windowMs: number
@@ -85,6 +105,106 @@ export function checkRateLimit(
     sweep(now);
   }
   return { allowed: true, retryAfter: 0 };
+}
+
+/** Budget for the shared-limiter RPC before falling back to memory. */
+export const RATE_LIMIT_RPC_TIMEOUT_MS = 1_500;
+
+const FALLBACK_WARN_INTERVAL_MS = 60_000;
+let lastFallbackWarnAt = -Infinity;
+
+function warnFallback(reason: string): void {
+  const now = Date.now();
+  if (now - lastFallbackWarnAt < FALLBACK_WARN_INTERVAL_MS) return;
+  lastFallbackWarnAt = now;
+  console.warn(
+    `[rateLimit] shared limiter unavailable (${reason}); using per-instance in-memory limiter`
+  );
+}
+
+/** Thrown when the RPC exceeds its budget (also aborts the fetch). */
+class RateLimitRpcTimeout extends Error {
+  constructor() {
+    super("rate_limit_hit timed out");
+    this.name = "RateLimitRpcTimeout";
+  }
+}
+
+/**
+ * One round-trip to `rate_limit_hit`. Resolves to the shared verdict, or
+ * throws on error / timeout / unexpected shape so the caller falls back.
+ */
+async function checkSharedRateLimit(
+  { supabase, abortSignalAfter }: SupabaseModule,
+  key: string,
+  limit: number,
+  windowMs: number
+): Promise<RateLimitResult> {
+  const { signal, cancel } = abortSignalAfter(RATE_LIMIT_RPC_TIMEOUT_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const rpc = supabase
+      .rpc("rate_limit_hit", { p_key: key, p_limit: limit, p_window_ms: windowMs })
+      .abortSignal(signal);
+    // Race as well as abort: the signal alone relies on fetch honouring it.
+    const { data, error } = await Promise.race([
+      rpc,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new RateLimitRpcTimeout()), RATE_LIMIT_RPC_TIMEOUT_MS);
+      }),
+    ]);
+    if (error) throw new Error(`rpc error${error.code ? ` ${error.code}` : ""}`);
+
+    const row: unknown = Array.isArray(data) ? data[0] : data;
+    if (
+      !row ||
+      typeof row !== "object" ||
+      typeof (row as { allowed?: unknown }).allowed !== "boolean"
+    ) {
+      throw new Error("unexpected rpc response");
+    }
+    const { allowed, retry_after } = row as { allowed: boolean; retry_after?: unknown };
+    if (allowed) return { allowed: true, retryAfter: 0 };
+    const secs = Number(retry_after);
+    return { allowed: false, retryAfter: Number.isFinite(secs) && secs > 0 ? Math.ceil(secs) : 1 };
+  } finally {
+    cancel();
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Record a hit for `key` and decide whether it is allowed. Uses the shared
+ * Supabase limiter when configured, else (or on any RPC failure) the
+ * per-instance in-memory limiter. Never throws; never fails open.
+ */
+export async function checkRateLimit(
+  key: string,
+  limit: number,
+  windowMs: number
+): Promise<RateLimitResult> {
+  let db: SupabaseModule;
+  try {
+    db = await import("@/lib/supabase");
+  } catch {
+    warnFallback("supabase module failed to load");
+    return checkMemoryRateLimit(key, limit, windowMs);
+  }
+  if (!db.isSupabaseConfigured()) {
+    return checkMemoryRateLimit(key, limit, windowMs);
+  }
+  try {
+    return await checkSharedRateLimit(db, key, limit, windowMs);
+  } catch (e) {
+    const reason =
+      e instanceof RateLimitRpcTimeout || (e instanceof Error && e.name === "AbortError")
+        ? "timeout"
+        : e instanceof Error
+          ? e.message
+          : "unknown error";
+    warnFallback(reason);
+    return checkMemoryRateLimit(key, limit, windowMs);
+  }
 }
 
 /**
@@ -113,9 +233,13 @@ export function ipFromHeaders(headers: Headers): string | null {
   return realIp || null;
 }
 
-/** Test-only escape hatch: clear all buckets (also resets the sweep state). */
+/**
+ * Test-only escape hatch: clear all in-memory buckets (also resets the
+ * sweep state and the fallback-warning throttle). Does not touch Supabase.
+ */
 export function resetRateLimits(): void {
   buckets.clear();
+  lastFallbackWarnAt = -Infinity;
   longestWindowMsSeen = 0;
   checksSinceSweep = 0;
 }

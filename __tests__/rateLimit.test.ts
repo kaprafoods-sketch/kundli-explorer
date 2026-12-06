@@ -1,13 +1,26 @@
 /**
- * Rate limiter contract for Task P5.
+ * Rate limiter contract for Task P5 (in-memory path).
  *
- * Exercises the sliding-window logic in isolation with fake timers:
+ * Supabase is mocked as NOT configured, so checkRateLimit uses the
+ * per-instance sliding-window limiter. Exercises it with fake timers:
  * allow-until-limit, 429 semantics (allowed=false + retryAfter>0), window
  * expiry, per-key isolation, lockout not extended by hammering, and the
- * identity/IP helpers.
+ * identity/IP helpers. The shared (Supabase RPC) path is covered in
+ * rateLimit.supabase.test.ts.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+vi.mock("@/lib/supabase", () => ({
+  isSupabaseConfigured: () => false,
+  supabase: {
+    rpc: () => {
+      throw new Error("rpc must not be called when Supabase is not configured");
+    },
+  },
+  abortSignalAfter: () => ({ signal: new AbortController().signal, cancel: () => {} }),
+}));
+
 import {
   checkRateLimit,
   rateLimitKey,
@@ -28,85 +41,91 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+async function hitN(key: string, n: number, limit: number, windowMs: number) {
+  for (let i = 0; i < n; i++) await checkRateLimit(key, limit, windowMs);
+}
+
 describe("checkRateLimit", () => {
-  it("allows up to the limit, then denies with a Retry-After", () => {
+  it("is async (returns a Promise)", () => {
+    const p = checkRateLimit("k", 1, 1000);
+    expect(p).toBeInstanceOf(Promise);
+    return p;
+  });
+
+  it("allows up to the limit, then denies with a Retry-After", async () => {
     const { limit, windowMs } = GRAHA_AI_RATE_LIMIT;
     for (let i = 0; i < limit; i++) {
-      const r = checkRateLimit("k", limit, windowMs);
+      const r = await checkRateLimit("k", limit, windowMs);
       expect(r.allowed).toBe(true);
       expect(r.retryAfter).toBe(0);
     }
-    const blocked = checkRateLimit("k", limit, windowMs);
+    const blocked = await checkRateLimit("k", limit, windowMs);
     expect(blocked.allowed).toBe(false);
     expect(blocked.retryAfter).toBeGreaterThan(0);
     expect(blocked.retryAfter).toBeLessThanOrEqual(60);
   });
 
-  it("frees slots once the window expires", () => {
+  it("frees slots once the window expires", async () => {
     const { limit, windowMs } = GRAHA_AI_RATE_LIMIT;
-    for (let i = 0; i < limit; i++) checkRateLimit("k", limit, windowMs);
-    expect(checkRateLimit("k", limit, windowMs).allowed).toBe(false);
+    await hitN("k", limit, limit, windowMs);
+    expect((await checkRateLimit("k", limit, windowMs)).allowed).toBe(false);
 
     vi.advanceTimersByTime(windowMs + 1);
-    const r = checkRateLimit("k", limit, windowMs);
+    const r = await checkRateLimit("k", limit, windowMs);
     expect(r.allowed).toBe(true);
     expect(r.retryAfter).toBe(0);
   });
 
-  it("frees slots gradually as hits age out (sliding, not fixed window)", () => {
+  it("frees slots gradually as hits age out (sliding, not fixed window)", async () => {
     const { limit, windowMs } = GRAHA_AI_RATE_LIMIT; // 10 per 60s
-    for (let i = 0; i < limit; i++) checkRateLimit("k", limit, windowMs);
+    await hitN("k", limit, limit, windowMs);
 
     // 30s in: all 10 original hits still inside the 60s window → still blocked.
     vi.advanceTimersByTime(30_000);
-    expect(checkRateLimit("k", limit, windowMs).allowed).toBe(false);
+    expect((await checkRateLimit("k", limit, windowMs)).allowed).toBe(false);
 
     // 61s in: all 10 original hits aged out → full window available again.
     vi.advanceTimersByTime(31_000);
     for (let i = 0; i < limit; i++) {
-      expect(checkRateLimit("k", limit, windowMs).allowed).toBe(true);
+      expect((await checkRateLimit("k", limit, windowMs)).allowed).toBe(true);
     }
   });
 
-  it("does not extend the lockout while blocked (denied hits are not recorded)", () => {
+  it("does not extend the lockout while blocked (denied hits are not recorded)", async () => {
     const { limit, windowMs } = GRAHA_AI_RATE_LIMIT;
-    for (let i = 0; i < limit; i++) checkRateLimit("k", limit, windowMs);
-    for (let i = 0; i < 50; i++) checkRateLimit("k", limit, windowMs); // hammer
+    await hitN("k", limit, limit, windowMs);
+    await hitN("k", 50, limit, windowMs); // hammer
 
     vi.advanceTimersByTime(windowMs + 1);
-    expect(checkRateLimit("k", limit, windowMs).allowed).toBe(true);
+    expect((await checkRateLimit("k", limit, windowMs)).allowed).toBe(true);
   });
 
-  it("tracks keys independently", () => {
+  it("tracks keys independently", async () => {
     const { limit, windowMs } = GRAHA_AI_RATE_LIMIT;
-    for (let i = 0; i < limit; i++) checkRateLimit("alice", limit, windowMs);
-    expect(checkRateLimit("alice", limit, windowMs).allowed).toBe(false);
-    expect(checkRateLimit("bob", limit, windowMs).allowed).toBe(true);
+    await hitN("alice", limit, limit, windowMs);
+    expect((await checkRateLimit("alice", limit, windowMs)).allowed).toBe(false);
+    expect((await checkRateLimit("bob", limit, windowMs)).allowed).toBe(true);
   });
 
-  it("retryAfter shrinks as the window elapses", () => {
+  it("retryAfter shrinks as the window elapses", async () => {
     const { limit, windowMs } = GRAHA_AI_RATE_LIMIT;
-    for (let i = 0; i < limit; i++) checkRateLimit("k", limit, windowMs);
-    const first = checkRateLimit("k", limit, windowMs).retryAfter;
+    await hitN("k", limit, limit, windowMs);
+    const first = (await checkRateLimit("k", limit, windowMs)).retryAfter;
     vi.advanceTimersByTime(30_000);
-    const later = checkRateLimit("k", limit, windowMs).retryAfter;
+    const later = (await checkRateLimit("k", limit, windowMs)).retryAfter;
     expect(later).toBeLessThan(first);
   });
 });
 
 describe("chart-creation limits", () => {
-  it("uses 5 per 10 minutes", () => {
+  it("uses 5 per 10 minutes", async () => {
     expect(CREATE_CHART_RATE_LIMIT.limit).toBe(5);
     expect(CREATE_CHART_RATE_LIMIT.windowMs).toBe(10 * 60_000);
+    const { limit, windowMs } = CREATE_CHART_RATE_LIMIT;
     for (let i = 0; i < 5; i++) {
-      expect(
-        checkRateLimit("c", CREATE_CHART_RATE_LIMIT.limit, CREATE_CHART_RATE_LIMIT.windowMs)
-          .allowed
-      ).toBe(true);
+      expect((await checkRateLimit("c", limit, windowMs)).allowed).toBe(true);
     }
-    expect(
-      checkRateLimit("c", CREATE_CHART_RATE_LIMIT.limit, CREATE_CHART_RATE_LIMIT.windowMs).allowed
-    ).toBe(false);
+    expect((await checkRateLimit("c", limit, windowMs)).allowed).toBe(false);
   });
 });
 
@@ -117,14 +136,14 @@ describe("rateLimitKey", () => {
     expect(rateLimitKey("p", null, null)).toBe("p:anon");
   });
 
-  it("prefixes keep the two endpoints in separate buckets", () => {
+  it("prefixes keep the two endpoints in separate buckets", async () => {
     const { limit, windowMs } = GRAHA_AI_RATE_LIMIT;
     const aiKey = rateLimitKey(GRAHA_AI_RATE_LIMIT.prefix, "tok", null);
     const chartKey = rateLimitKey(CREATE_CHART_RATE_LIMIT.prefix, "tok", null);
     expect(aiKey).not.toBe(chartKey);
-    for (let i = 0; i < limit; i++) checkRateLimit(aiKey, limit, windowMs);
-    expect(checkRateLimit(aiKey, limit, windowMs).allowed).toBe(false);
-    expect(checkRateLimit(chartKey, limit, windowMs).allowed).toBe(true);
+    await hitN(aiKey, limit, limit, windowMs);
+    expect((await checkRateLimit(aiKey, limit, windowMs)).allowed).toBe(false);
+    expect((await checkRateLimit(chartKey, limit, windowMs)).allowed).toBe(true);
   });
 });
 

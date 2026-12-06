@@ -181,7 +181,7 @@ export default function GrahaAIChat({ chartId, focus, compact, interests, sugges
           }}
         >
           <p style={{ fontSize: "0.82rem", color: "var(--muted)", lineHeight: 1.6 }}>
-            GRAHA AI is unavailable right now — the tutor is coming soon.
+            GRAHA AI is unavailable right now. The tutor is coming soon.
             You can still explore the readings on this page.
           </p>
         </div>
@@ -333,6 +333,7 @@ export default function GrahaAIChat({ chartId, focus, compact, interests, sugges
           paddingTop: 8,
           borderTop: "1px solid var(--faint)",
           marginTop: 6,
+          flexShrink: 0,
         }}
       >
         <input
@@ -364,6 +365,20 @@ export default function GrahaAIChat({ chartId, focus, compact, interests, sugges
           {streaming ? "…" : "Ask"}
         </button>
       </div>
+
+      {/* Educational disclaimer: one muted line, never pushes the input off screen. */}
+      <p
+        style={{
+          flexShrink: 0,
+          margin: "6px 0 0",
+          fontSize: "0.7rem",
+          lineHeight: 1.4,
+          color: "var(--muted)",
+          fontFamily: "var(--font-ui), system-ui",
+        }}
+      >
+        Graha AI explains your chart for learning. It can make mistakes and does not predict your future.
+      </p>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Fraunces, Hanken_Grotesk, IBM_Plex_Mono, Tiro_Devanagari_Sanskrit } from "next/font/google";
 import "./globals.css";
+import SiteFooter from "@/components/SiteFooter";
 
 const fraunces = Fraunces({
   variable: "--font-fraunces",
@@ -33,7 +34,7 @@ const tiroDevanagari = Tiro_Devanagari_Sanskrit({
 });
 
 export const metadata: Metadata = {
-  title: "GRAHA — Read Your Universe",
+  title: "GRAHA · Read Your Universe",
   description:
     "An immersive Vedic astrology learning platform. Compute your natal chart, explore planetary placements in 3D, and learn through your own kundli.",
   keywords: ["vedic astrology", "kundli", "birth chart", "jyotish", "graha", "planets", "learn astrology"],
@@ -56,6 +57,7 @@ export default function RootLayout({
     >
       <body className="min-h-full flex flex-col antialiased">
         {children}
+        <SiteFooter />
       </body>
     </html>
   );

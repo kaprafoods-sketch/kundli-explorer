@@ -1,62 +1,119 @@
-# Kundli Explorer
+# Kundli Explorer (GRAHA)
 
-> **"Learn astrology through your own kundli."**  
-> An educational Vedic astrology tool — not a prediction service.
+Kundli Explorer is an educational Vedic astrology (Jyotish) app. You enter a birth date, time and place; the server computes a sidereal birth chart (Lahiri ayanamsha, whole-sign houses, Vimshottari dasha, current transits) and the UI explains what each placement means, composed from a curated knowledge base. An optional AI tutor (GRAHA AI) answers questions grounded in that chart. It is a learning tool, not a prediction or fortune-telling service.
 
 ## Tech stack
 
-- **Next.js 16** (App Router) + TypeScript
-- **Tailwind CSS 4** + CSS custom properties design token layer
-- **Prisma** + **Supabase Postgres** (single provider)
-- **Swiss Ephemeris** (`sweph` 2.10) — server-side only, Lahiri ayanamsha
-- `geo-tz` + `luxon` — timezone/DST-correct UTC conversion
-- Open-Meteo geocoding API — free city search
-- **Anthropic** `claude-sonnet-4-6` — streamed AI tutor grounded in the chart
+- **Next.js 16** (App Router, React 19) + TypeScript
+- **Tailwind CSS 4** + CSS custom-property design tokens
+- **Swiss Ephemeris** via `sweph` (native Node addon, server-side only). Ephemeris files in `ephe/` (`sepl_18.se1`, `semo_18.se1`, covering 1800 to 2399 CE)
+- `geo-tz` + `luxon` for timezone and DST-correct UTC conversion
+- Open-Meteo geocoding API (free, no key) for city search, called from the browser
+- **Supabase Postgres** via `@supabase/supabase-js` (service-role key, server-side only). No ORM; Prisma has been removed
+- **Google Gemini** via `@google/genai`, model set by `GEMINI_MODEL` in `lib/gemini.ts` (currently `gemini-3.8-flash`)
+- `three` / `@react-three/fiber` / `drei` for the 3D solar system on the landing page
+- `zod` for input validation, `vitest` for tests
 
 ## Setup
 
-### 1. Prerequisites
+### Prerequisites
 
-- Node 20+
-- Supabase project `kundli-explorer` (already provisioned: id `wquhomkjpqzzpysvmoaz`, region `ap-south-1`)
+- Node **20.9+** (required by Next 16; `package.json` has no `engines` field)
+- Optional: a Supabase project and a Gemini API key (see below)
 
-### 2. Get your database password
-
-Go to [Supabase Dashboard](https://supabase.com/dashboard) → kundli-explorer project → **Settings → Database → Connection string**.
-
-Copy the password and fill in `.env`:
-
-```
-DATABASE_URL="postgresql://postgres.wquhomkjpqzzpysvmoaz:[YOUR_DB_PASSWORD]@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=1"
-DIRECT_URL="postgresql://postgres:[YOUR_DB_PASSWORD]@db.wquhomkjpqzzpysvmoaz.supabase.co:5432/postgres"
-```
-
-The database schema is **already applied** via Supabase MCP. You only need `migrate dev` if you change the Prisma schema.
-
-### 3. AI Tutor (optional)
-
-Add to `.env`:
-```
-ANTHROPIC_API_KEY=sk-ant-...
-```
-Without it, the tutor shows a friendly "add your API key" message instead of erroring.
-
-### 4. Run
+### Install
 
 ```bash
 npm install
-npx prisma generate
-npm run dev
+cp .env.example .env.local   # then fill in values, or leave them empty
 ```
 
-### Troubleshooting
+Leave unused variables empty rather than filled with placeholder text: any non-empty value counts as "configured".
 
-**geo-tz `ENOENT` on first chart render (Turbopack dev):** `geo-tz` resolves its timezone data via `__dirname`, which Turbopack dev rewrites to a bogus `/ROOT/node_modules/...` path, so chart rendering crashes with `ENOENT: no such file or directory, open '.../geo-tz/data/timezones-1970.geojson.geo.dat'`. Point `geo-tz` at its real data files before starting the dev server:
+### Environment variables
+
+All are read server-side only. None use the `NEXT_PUBLIC_` prefix, so none are exposed to the browser.
+
+| Name | Required? | Where to get it | Without it |
+|------|-----------|-----------------|------------|
+| `SUPABASE_URL` | Recommended for production | Supabase Dashboard > Project Settings > API > Project URL (`https://<ref>.supabase.co`) | See "Running without keys" below |
+| `SUPABASE_SERVICE_KEY` | Recommended for production (pair with `SUPABASE_URL`) | Supabase Dashboard > Project Settings > API Keys > `service_role` (secret) key | Same as above. Both must be set or Supabase counts as not configured |
+| `GEMINI_API_KEY` | Optional | https://aistudio.google.com/app/apikey | GRAHA AI shows as unavailable; `POST /api/graha-ai` returns 503 |
+| `GEO_TZ_DATA_PATH` | No | Path to `node_modules/geo-tz/data` | Nothing. `lib/geoTzEnv.ts` sets it automatically at server startup; set it only to override |
+| `DATABASE_URL` / `DIRECT_URL` | No | Supabase Dashboard > Connect > connection strings | Only `scripts/applyEngagementMigration.mjs` reads these; the app never does |
+
+### Running without keys
+
+The app boots and degrades gracefully with no keys at all:
+
+- **No Supabase:** chart creation still works. Charts are computed and kept in server memory with an `eph_` id (`lib/ephemeralCharts.ts`), expire after 24h, and are lost on restart or on a different serverless instance. Saved profiles are empty. GRAHA AI and its feedback endpoint need a persisted chart, so they return 404 / 503 for ephemeral charts. Rate limiting falls back to per-instance memory.
+- **No Gemini:** `/api/graha-ai/check` returns `{ "available": false }` and the chat panel shows an "unavailable" message. Everything else works.
+- `/`, `/chart/sample`, `/explore-3d` and `/api/transits` never need keys.
+
+## Database setup
+
+Supabase project: `kundli-explorer`, ref `wquhomkjpqzzpysvmoaz`, region `ap-south-1`.
+
+Tables used by the app:
+
+| Table | Purpose |
+|-------|---------|
+| `public."Chart"` | Saved charts (birth data, computed chart JSON, `ownerToken`, interests, depth, intentNote) |
+| `public."TutorMessage"` | GRAHA AI conversation history and per-message feedback |
+| `public.rate_limit` | Shared rate-limit counters, written by `public.rate_limit_hit()` |
+
+Apply every file in `supabase/migrations/` in filename order (Supabase SQL editor, `supabase db push`, or the Supabase MCP). Currently that is `20261206_rate_limit.sql`, which creates `public.rate_limit` (RLS on, no policies) and the `security definer` function `public.rate_limit_hit`, executable only by `service_role`, and `20261206_enable_rls.sql`, which turns RLS on (no policies) for `Chart` and `TutorMessage`. Both are already applied to the live project.
+
+Notes:
+
+- `Chart` and `TutorMessage` were created outside this repo and have no migration file here. A brand-new project needs them created by hand (column names follow `lib/types.ts`); capturing them as a migration is still to do.
+- `scripts/applyEngagementMigration.mjs` is a one-off, already-applied script that adds the engagement columns (`interests`, `depth`, `intentNote`, `rating`, `ratingReason`, `useful`). It is not needed for the live project. To rerun it you need `DIRECT_URL` or `DATABASE_URL` in `.env` and the `pg` package, which is not a project dependency (`npm i --no-save pg`).
+
+## Running
 
 ```bash
-export GEO_TZ_DATA_PATH="$PWD/node_modules/geo-tz/data"
-npm run dev
+npm run dev         # dev server (Turbopack) on http://localhost:3000
+npm run build       # production build
+npm start           # serve the production build
+npm test            # vitest run (all tests in __tests__/)
+npm run test:watch  # vitest in watch mode
+npm run lint        # eslint
 ```
+
+## Deploying to Vercel
+
+- `vercel.json` sets framework `nextjs` and build command `next build`.
+- Set `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` and `GEMINI_API_KEY` in Project Settings > Environment Variables for **both Production and Preview**. Do not set `GEO_TZ_DATA_PATH`.
+- Ephemeris data files are bundled into every server function by `outputFileTracingIncludes: { "/**": ["./ephe/**"] }` in `next.config.ts`. Keep `ephe/` committed.
+- `sweph` is a native addon: it is listed in `serverExternalPackages`, and every API route declares `runtime = "nodejs"`. Never move chart computation to the Edge runtime.
+
+## Route map
+
+| Route | Description |
+|-------|-------------|
+| `/` | Landing: 3D solar system hero, onboarding wizard / birth form, saved profiles (when Supabase is configured) |
+| `/chart/[id]` | Chart Explorer with Chart, Planets and Transits tabs plus the GRAHA AI dock. Owner-only (`kx_owner` cookie); `eph_` ids come from the in-memory store |
+| `/chart/sample` | Public sample chart, computed on each request (key-free) |
+| `/explore-3d` | **Stub.** "Coming soon" placeholder page linking back to `/` |
+| `/privacy` | Privacy page (being added; contains placeholders to fill before launch) |
+| `GET /api/transits?lagnaSign=1..12&date=` | Current or dated transits relative to a lagna sign (CDN-cached) |
+| `POST /api/graha-ai` | Streams a Gemini answer grounded in a persisted chart; owner-checked, message capped at 2000 chars |
+| `GET /api/graha-ai/check` | `{ available }`: whether `GEMINI_API_KEY` is set |
+| `POST /api/graha-ai/feedback` | Stores a rating on the latest tutor reply (analytics only; never fed back into prompts) |
+
+Chart creation is a server action (`app/actions/createChart.ts`), not an API route.
+
+## Architecture notes
+
+- **Engine is server-side only** (`lib/astro/computeChart.ts`, `lib/astro/transits.ts`). The client never loads `sweph`. Lahiri is the default ayanamsha (Raman and KP are supported by the engine), houses are whole-sign, Rahu uses the true node.
+- **geo-tz data path:** Turbopack rewrites `__dirname`, which broke geo-tz's data lookup. `lib/geoTzEnv.ts` sets `GEO_TZ_DATA_PATH` before geo-tz loads; it must stay the first import of `computeChart.ts`. `instrumentation.ts` is intentionally a no-op.
+- **Interpretations are composed at runtime** from `jyotish-knowledge-base.json` (`lib/kb.ts`, `lib/interpret.ts`). There is no canned combination lookup.
+- **Supabase client is lazy** (`lib/supabase.ts`): with no keys, queries resolve to a `SUPABASE_NOT_CONFIGURED` error instead of throwing, so callers degrade without crashing. Queries are bounded by a 10s abort timeout.
+- **Ownership is anonymous:** a random `kx_owner` httpOnly cookie (5 years) is set on first chart creation; charts and the AI tutor are only served to the matching cookie.
+- **Rate limiting** (`lib/rateLimit.ts`): shared across instances via `public.rate_limit_hit` in Supabase. If Supabase is not configured or the call fails, it falls back to a per-instance in-memory limit. Keyed by owner cookie, then client IP.
+  - GRAHA AI: 10 requests per minute
+  - Chart creation: 5 per 10 minutes
+- **Footer:** every page carries a site footer with an educational disclaimer (being added).
 
 ## Engine validation
 
@@ -64,36 +121,23 @@ npm run dev
 npm test
 ```
 
-Asserts:
-- (a) Every sidereal longitude differs from tropical by **23–25°** — proves Lahiri is applied (the #1 silent bug is shipping a tropical chart).
-- (b) Reference birth placements match precomputed expected values.
-- (c) Full D1 is printed to stdout for manual spot-check.
+`__tests__/engine.test.ts` uses a reference chart (1985-01-01 08:00, New Delhi, 28.6139 N 77.2090 E) and asserts:
 
-**Manual verification:** compare the printed reference chart against [AstroSage](https://www.astrosage.com/free/online-birth-chart.asp) with Lahiri ayanamsha.
+- (a) the Lahiri ayanamsha is 22.5 to 25 degrees, and every sidereal longitude differs from tropical by 22.5 to 25 degrees (guards against shipping a tropical chart);
+- (b) Lagna Sagittarius, Sun Sagittarius house 1, Moon Aries house 5 in Ashwini, Saturn Scorpio, Jupiter Sagittarius;
+- it also prints the full D1 table to stdout for a manual spot-check against [AstroSage](https://www.astrosage.com/free/online-birth-chart.asp) with Lahiri selected.
 
-## Reference chart (engine spot-check)
+Other suites: `computeChart.test.ts` (same reference chart through the real engine, timezone/UTC, dasha start, input rejection including an out-of-range ephemeris year), `dasha.test.ts` (antardasha boundaries), `createChart.validation.test.ts` (zod input schema), `createChart.ephemeral.test.ts` (key-free and persisted creation paths), `supabase-lazy.test.ts`, `feedback-route.test.ts` (no-key behaviour), `rateLimit.test.ts`, `formatDob.test.ts`.
 
-| Field | Value |
-|-------|-------|
-| Name | Reference |
-| Date | 1985-01-01 |
-| Time | 08:00 |
-| Place | New Delhi (28.6139°N, 77.2090°E) |
+## Launch checklist
 
-## Route map
-
-| Route | Description |
-|-------|-------------|
-| `/` | Landing + birth-data form |
-| `/chart/[id]` | Chart Explorer — Chart · Learn · Transits · Tutor |
-| `/explore-3d` | **[STUB]** Phase-2 three.js orbital hook |
+- [ ] **Swiss Ephemeris licence (blocker).** `sweph` is AGPL / commercial dual-licensed. AGPL obligations apply to any public network deployment, paid or free, not just once the app is monetised. Before going public, pick one: publish the full source under AGPL, buy the Astrodienst commercial licence, or replace the engine. See `LICENSING.md`.
+- [x] **RLS enabled** on `public."Chart"` and `public."TutorMessage"` with no policies (6 Dec 2026). The app only uses the service-role key server-side, which bypasses RLS; the anon key can no longer read birth data.
+- [ ] **Privacy page:** fill in every placeholder on `/privacy` before launch.
+- [ ] **Vercel env vars:** `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GEMINI_API_KEY` set for Production and Preview.
+- [ ] **Gemini model responds:** with the key set, send one GRAHA AI message on a saved chart and confirm a streamed answer (not a 404 / model-not-found). Change `GEMINI_MODEL` in `lib/gemini.ts` if Google has retired it.
+- [ ] `supabase/migrations/*.sql` applied to the production project.
 
 ## Licensing
 
-See `LICENSING.md` — Swiss Ephemeris is AGPL/commercial dual-licensed. Resolve before monetising.
-
-## Architecture notes
-
-- Engine runs **server-side only** — client never sees `sweph`.
-- Interpretations are **composed at runtime** from `jyotish-knowledge-base.json`. No canned 1296-combination lookup.
-- Ephemeris data files (`ephe/*.se1`) are bundled into Vercel functions via `outputFileTracingIncludes`.
+See [`LICENSING.md`](./LICENSING.md) for the Swiss Ephemeris options. Treat the licence choice as a launch blocker, as described in the checklist above.

@@ -149,7 +149,7 @@ export async function POST(req: NextRequest) {
     cookieStore.get("kx_owner")?.value,
     ipFromHeaders(req.headers)
   );
-  const rl = checkRateLimit(rlIdentity, GRAHA_AI_RATE_LIMIT.limit, GRAHA_AI_RATE_LIMIT.windowMs);
+  const rl = await checkRateLimit(rlIdentity, GRAHA_AI_RATE_LIMIT.limit, GRAHA_AI_RATE_LIMIT.windowMs);
   if (!rl.allowed) {
     return new Response("Too many requests. Please wait a moment and try again.", {
       status: 429,
