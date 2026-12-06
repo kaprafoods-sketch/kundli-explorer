@@ -6,7 +6,6 @@ import "@/lib/geoTzEnv";
 import { find as geoTzFind } from "geo-tz";
 import { DateTime } from "luxon";
 import path from "path";
-import { createRequire } from "node:module";
 import {
   kb,
   GRAHA_IDS,
@@ -21,8 +20,10 @@ import {
 
 // sweph is a CJS native binding, loaded lazily so the module can be
 // imported without pulling the native code into the client/edge bundle.
-// Loaded via createRequire (not a bare require()) to satisfy lint.
-const loadCjs = createRequire(path.join(process.cwd(), "package.json"));
+// Loaded with a literal require("sweph") on purpose: Next's output file
+// tracer only bundles native packages it can see statically. A createRequire()
+// indirection hid sweph from the tracer and broke every chart route on Vercel
+// ("Cannot find module 'sweph'").
 
 let sweInitialized = false;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -30,7 +31,8 @@ let swe: any;
 
 function getSwe() {
   if (!swe) {
-    swe = loadCjs("sweph");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    swe = require("sweph");
     if (!sweInitialized) {
       const ephePath = path.join(process.cwd(), "ephe");
       swe.set_ephe_path(ephePath);

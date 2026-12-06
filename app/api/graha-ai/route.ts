@@ -205,10 +205,12 @@ export async function POST(req: NextRequest) {
       .from("TutorMessage")
       .select("*")
       .eq("chartId", chartId)
-      .order("createdAt", { ascending: true })
+      // Newest 30, then back to chronological order. (Ascending + limit
+      // returned the FIRST 30 messages, so long chats lost recent context.)
+      .order("createdAt", { ascending: false })
       .limit(30)
       .abortSignal(signal);
-    history = (res.data ?? []) as { role: string; content: string }[];
+    history = ((res.data ?? []) as { role: string; content: string }[]).reverse();
   } catch (e) {
     if (e instanceof Error && e.name === "AbortError") {
       cancel();

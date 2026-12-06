@@ -1,7 +1,6 @@
 "use server";
 
 import path from "path";
-import { createRequire } from "node:module";
 import { DateTime } from "luxon";
 import { GRAHA_IDS, signFromNumber, type GrahaId } from "@/lib/kb";
 import type { SignId } from "@/lib/kb";
@@ -11,12 +10,15 @@ let swe: any;
 
 // sweph is a CJS native binding, loaded lazily so the module can be
 // imported without pulling the native code into the client/edge bundle.
-// Loaded via createRequire (not a bare require()) to satisfy lint.
-const loadCjs = createRequire(path.join(process.cwd(), "package.json"));
+// Loaded with a literal require("sweph") on purpose: Next's output file
+// tracer only bundles native packages it can see statically. A createRequire()
+// indirection hid sweph from the tracer and broke every chart route on Vercel
+// ("Cannot find module 'sweph'").
 
 function getSwe() {
   if (!swe) {
-    swe = loadCjs("sweph");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    swe = require("sweph");
     swe.set_ephe_path(path.join(process.cwd(), "ephe"));
   }
   return swe;

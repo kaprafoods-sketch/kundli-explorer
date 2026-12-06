@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { createChartAction } from "@/app/actions/createChart";
 import DateWheelPicker, { type DateValue } from "./onboarding/DateWheelPicker";
 import BirthTimeSelector, { type BirthTimeSelectorValue } from "./onboarding/BirthTimeSelector";
@@ -397,6 +398,15 @@ function Screen4({ intent, onIntent, onBack, onSubmit, pending, error }: S4Props
           {pending ? "Computing…" : "Reveal My Kundli ✦"}
         </CTAButton>
       </div>
+
+      {/* Consent notice (not a blocking checkbox): links to the privacy policy. */}
+      <p style={{ textAlign: "center", margin: 0, fontSize: 13, lineHeight: 1.5, color: "rgba(142,151,184,0.7)", fontFamily: "var(--font-ui, system-ui)" }}>
+        By continuing you agree to our{" "}
+        <Link href="/privacy" style={{ color: "var(--accent-bright)", textDecoration: "underline", textUnderlineOffset: 2 }}>
+          Privacy Policy
+        </Link>
+        . Your birth details are used to calculate your chart.
+      </p>
     </div>
   );
 }

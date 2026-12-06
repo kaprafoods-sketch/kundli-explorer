@@ -131,6 +131,17 @@ class RateLimitRpcTimeout extends Error {
 }
 
 /**
+ * SHA-256 of the limiter key, so the shared table never stores a raw owner
+ * token (which works as a login for saved charts) or a raw IP address.
+ * Uses Web Crypto (global in Node 20+) so this module stays client-safe:
+ * GrahaAIChat imports MAX_GRAHA_MESSAGE_CHARS from here.
+ */
+async function hashKey(key: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
  * One round-trip to `rate_limit_hit`. Resolves to the shared verdict, or
  * throws on error / timeout / unexpected shape so the caller falls back.
  */
@@ -144,7 +155,7 @@ async function checkSharedRateLimit(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const rpc = supabase
-      .rpc("rate_limit_hit", { p_key: key, p_limit: limit, p_window_ms: windowMs })
+      .rpc("rate_limit_hit", { p_key: await hashKey(key), p_limit: limit, p_window_ms: windowMs })
       .abortSignal(signal);
     // Race as well as abort: the signal alone relies on fetch honouring it.
     const { data, error } = await Promise.race([

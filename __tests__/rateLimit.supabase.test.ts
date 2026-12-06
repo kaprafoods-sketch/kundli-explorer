@@ -68,7 +68,8 @@ describe("checkRateLimit with Supabase configured", () => {
     const r = await checkRateLimit("graha-ai:owner:tok", 10, 60_000);
     expect(r).toEqual({ allowed: true, retryAfter: 0 });
     expect(mocks.rpc).toHaveBeenCalledWith("rate_limit_hit", {
-      p_key: "graha-ai:owner:tok",
+      // The key is SHA-256 hashed before it leaves the process.
+      p_key: "3ee93d0696cc7373d5aff3d2327d76d58f7ca513a8b15afa0b56c7b9e0991443",
       p_limit: 10,
       p_window_ms: 60_000,
     });
@@ -127,7 +128,7 @@ describe("checkRateLimit with Supabase configured", () => {
   });
 
   it("falls back to memory when the RPC hangs past the timeout, and aborts it", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let seenSignal: AbortSignal | undefined;
     mocks.abortSignal.mockImplementation((s: AbortSignal) => {
       seenSignal = s;
@@ -136,12 +137,16 @@ describe("checkRateLimit with Supabase configured", () => {
     expect(RATE_LIMIT_RPC_TIMEOUT_MS).toBeLessThanOrEqual(1500);
 
     const p = checkRateLimit("k", 1, 60_000);
+    // Hashing the key (Web Crypto) resolves off the fake clock; wait for the
+    // RPC to actually start before advancing time past the timeout.
+    await vi.waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
     await vi.advanceTimersByTimeAsync(RATE_LIMIT_RPC_TIMEOUT_MS + 1);
     await expect(p).resolves.toEqual({ allowed: true, retryAfter: 0 });
     expect(seenSignal?.aborted).toBe(true);
     expect(String(warn.mock.calls[0]?.[0])).toContain("timeout");
 
     const p2 = checkRateLimit("k", 1, 60_000);
+    await vi.waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(2));
     await vi.advanceTimersByTimeAsync(RATE_LIMIT_RPC_TIMEOUT_MS + 1);
     expect((await p2).allowed).toBe(false);
   });
