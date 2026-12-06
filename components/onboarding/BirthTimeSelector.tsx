@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import TimeWheelPicker, { type TimeValue } from "./TimeWheelPicker";
 
 export type TimeMode = "exact" | "approx" | "unknown";
@@ -160,7 +159,7 @@ export default function BirthTimeSelector({ value, onChange }: Props) {
               lineHeight: 1.55,
               fontFamily: "var(--font-ui, system-ui)",
             }}>
-              No problem. We&apos;ll generate your chart using noon as a placeholder and offer birth time rectification later.
+              No problem. We&apos;ll generate your chart using noon as a placeholder.
             </p>
             <p style={{
               margin: "6px 0 0",

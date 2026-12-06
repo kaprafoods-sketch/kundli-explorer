@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { cookies } from "next/headers";
 import { getGemini, GEMINI_MODEL } from "@/lib/gemini";
-import { supabase } from "@/lib/supabase";
+import { supabase, abortSignalAfter, SUPABASE_QUERY_TIMEOUT_MS } from "@/lib/supabase";
+import type { ChartRow } from "@/lib/types";
 import { kb } from "@/lib/kb";
 import {
   checkRateLimit,
@@ -15,7 +16,7 @@ import {
   composeHouseReading,
   composeLagnaReading,
 } from "@/lib/interpret";
-import type { NatalChart, Placement } from "@/lib/astro/computeChart";
+import type { NatalChart } from "@/lib/astro/computeChart";
 import type { GrahaId } from "@/lib/kb";
 
 export const runtime = "nodejs";
@@ -156,19 +157,38 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const { data: record } = await supabase
-    .from("Chart")
-    .select("*")
-    .eq("id", chartId)
-    .single();
+  // Bound the pre-stream DB round-trips (same M3 stall class as the chart
+  // page): one shared abort budget for the chart lookup, history load and
+  // user-message insert. A stall fails fast with 503 instead of hanging.
+  const { signal, cancel } = abortSignalAfter(SUPABASE_QUERY_TIMEOUT_MS);
+  let record: ChartRow | null = null;
+  try {
+    const res = await supabase
+      .from("Chart")
+      .select("*")
+      .eq("id", chartId)
+      .abortSignal(signal)
+      .single();
+    record = res.data as ChartRow | null;
+  } catch (e) {
+    cancel();
+    if (e instanceof Error && e.name === "AbortError") {
+      return new Response("Chart lookup timed out. Please try again.", { status: 503 });
+    }
+    return new Response("Chart not found", { status: 404 });
+  }
 
-  if (!record) return new Response("Chart not found", { status: 404 });
+  if (!record) {
+    cancel();
+    return new Response("Chart not found", { status: 404 });
+  }
 
   // Owner check (P3): only the chart's owner may use the AI tutor on it.
   // A leaked /chart/<uuid> link must not expose birth details or burn this
   // chart's Gemini quota. Same 404 as a missing chart — no existence oracle.
   const ownerToken = cookieStore.get("kx_owner")?.value;
   if (record.ownerToken && record.ownerToken !== ownerToken) {
+    cancel();
     return new Response("Chart not found", { status: 404 });
   }
 
@@ -178,18 +198,40 @@ export async function POST(req: NextRequest) {
     buildBaseInstruction(chart) +
     (focus ? buildFocusBlock(focus, chart) : "");
 
-  // Load thread history
-  const { data: history } = await supabase
-    .from("TutorMessage")
-    .select("*")
-    .eq("chartId", chartId)
-    .order("createdAt", { ascending: true })
-    .limit(30);
+  // Load thread history — a failure here must not kill the reply.
+  let history: { role: string; content: string }[] = [];
+  try {
+    const res = await supabase
+      .from("TutorMessage")
+      .select("*")
+      .eq("chartId", chartId)
+      .order("createdAt", { ascending: true })
+      .limit(30)
+      .abortSignal(signal);
+    history = (res.data ?? []) as { role: string; content: string }[];
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      cancel();
+      return new Response("Service temporarily unavailable. Please try again.", { status: 503 });
+    }
+    console.error("graha-ai history load failed:", e);
+  }
 
   // Persist user message before streaming (uses the trimmed, capped text).
-  await supabase
-    .from("TutorMessage")
-    .insert({ chartId, role: "user", content: trimmedMessage });
+  try {
+    const { error } = await supabase
+      .from("TutorMessage")
+      .insert({ chartId, role: "user", content: trimmedMessage })
+      .abortSignal(signal);
+    if (error) console.error("graha-ai persist user message failed:", error);
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      cancel();
+      return new Response("Service temporarily unavailable. Please try again.", { status: 503 });
+    }
+    console.error("graha-ai persist user message failed:", e);
+  }
+  cancel();
 
   const contents = [
     ...((history ?? []).map((m) => ({

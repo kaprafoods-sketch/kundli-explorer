@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import type { ChartRow } from "@/lib/types";
+import { formatDob } from "@/lib/formatDob";
 
 interface Props {
   currentId: string;
@@ -110,7 +111,7 @@ export default function ProfileSwitcher({ currentId, profiles }: Props) {
                 </span>
               )}
               <span style={{ display: "block", fontSize: "0.72rem", color: "var(--faint)", marginTop: 1 }}>
-                {p.dob.split("T")[0]}
+                {formatDob(p.dob)}
               </span>
             </a>
           ))}

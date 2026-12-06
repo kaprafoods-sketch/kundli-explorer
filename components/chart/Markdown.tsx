@@ -2,19 +2,90 @@
 
 import type { ReactNode } from "react";
 
-// ── Inline bold parser ────────────────────────────────────────────────────────
+// ── Inline parser ───────────────────────────────────────────────────────────
+// Handles **bold**, `code`, [text](https://url) links, and bare https:// URLs.
+// Everything is built as React nodes from matched text — there is no
+// dangerouslySetInnerHTML anywhere, so HTML in the source can never be
+// injected: it is rendered as inert plain text. Only http(s) URLs are ever
+// linked, so javascript: / data: hrefs are impossible by construction.
 
-function parseBold(text: string): ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, i) =>
-    part.startsWith("**") && part.endsWith("**") ? (
-      <strong key={i} style={{ color: "var(--parchment)", fontWeight: 600 }}>
-        {part.slice(2, -2)}
-      </strong>
-    ) : (
-      part
-    )
-  );
+const INLINE_RE =
+  /(\*\*[^*]+\*\*)|(`[^`]+`)|(\[[^\]]+\]\((https?:\/\/[^)\s]+)\))|(https?:\/\/[^\s<)*]+)/g;
+
+function parseInline(text: string): ReactNode {
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  let m: RegExpExecArray | null;
+  let key = 0;
+
+  // Fresh regex state per call (INLINE_RE is module-level with /g).
+  INLINE_RE.lastIndex = 0;
+  while ((m = INLINE_RE.exec(text)) !== null) {
+    if (m.index > lastIndex) nodes.push(text.slice(lastIndex, m.index));
+
+    if (m[1]) {
+      // **bold**
+      nodes.push(
+        <strong key={key++} style={{ color: "var(--parchment)", fontWeight: 600 }}>
+          {m[1].slice(2, -2)}
+        </strong>
+      );
+    } else if (m[2]) {
+      // `code`
+      nodes.push(
+        <code
+          key={key++}
+          style={{
+            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+            fontSize: "0.8em",
+            background: "rgba(200,162,74,0.12)",
+            border: "1px solid rgba(200,162,74,0.25)",
+            borderRadius: 4,
+            padding: "1px 5px",
+            color: "var(--brass)",
+          }}
+        >
+          {m[2].slice(1, -1)}
+        </code>
+      );
+    } else if (m[3]) {
+      // [text](url) — m[4] is the href, already constrained to http(s) by the regex.
+      nodes.push(
+        <a
+          key={key++}
+          href={m[4]}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ color: "var(--brass)", textDecoration: "underline", textUnderlineOffset: 2 }}
+        >
+          {m[3].slice(1, m[3].indexOf("]("))}
+        </a>
+      );
+    } else if (m[5]) {
+      // Bare URL — strip trailing punctuation that is sentence punctuation,
+      // not part of the URL, and render it as plain text after the link.
+      const raw = m[5];
+      const stripped = raw.replace(/[.,;:!?]+$/, "");
+      const trail = raw.slice(stripped.length);
+      nodes.push(
+        <a
+          key={key++}
+          href={stripped}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ color: "var(--brass)", textDecoration: "underline", textUnderlineOffset: 2 }}
+        >
+          {stripped}
+        </a>
+      );
+      if (trail) nodes.push(trail);
+    }
+
+    lastIndex = m.index + m[0].length;
+  }
+
+  if (lastIndex < text.length) nodes.push(text.slice(lastIndex));
+  return nodes;
 }
 
 // ── Block-level parser ────────────────────────────────────────────────────────
@@ -94,7 +165,7 @@ export default function Markdown({ text, className }: Props) {
                 margin: "6px 0 0",
               }}
             >
-              {parseBold(block.text ?? "")}
+              {parseInline(block.text ?? "")}
             </h3>
           );
         }
@@ -113,7 +184,7 @@ export default function Markdown({ text, className }: Props) {
                 margin: "4px 0 0",
               }}
             >
-              {parseBold(block.text ?? "")}
+              {parseInline(block.text ?? "")}
             </h4>
           );
         }
@@ -139,7 +210,7 @@ export default function Markdown({ text, className }: Props) {
                     {ii + 1}
                   </span>
                   <span style={{ fontSize: "0.85rem", lineHeight: 1.6, color: "var(--parchment)" }}>
-                    {parseBold(item)}
+                    {parseInline(item)}
                   </span>
                 </li>
               ))}
@@ -154,7 +225,7 @@ export default function Markdown({ text, className }: Props) {
                 <li key={ii} style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
                   <span style={{ color: "var(--brass)", flexShrink: 0, marginTop: 2 }}>✦</span>
                   <span style={{ fontSize: "0.85rem", lineHeight: 1.6, color: "var(--parchment)" }}>
-                    {parseBold(item)}
+                    {parseInline(item)}
                   </span>
                 </li>
               ))}
@@ -165,7 +236,7 @@ export default function Markdown({ text, className }: Props) {
         // paragraph
         return (
           <p key={bi} style={{ fontSize: "0.875rem", lineHeight: 1.7, color: "var(--parchment)", margin: 0 }}>
-            {parseBold(block.text ?? "")}
+            {parseInline(block.text ?? "")}
           </p>
         );
       })}

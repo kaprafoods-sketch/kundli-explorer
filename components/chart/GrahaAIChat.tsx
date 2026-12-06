@@ -85,11 +85,21 @@ export default function GrahaAIChat({ chartId, focus, compact, interests, sugges
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  // Key check with a timeout: without one, a hanging /api/graha-ai/check
+  // leaves hasKey null forever and the dock renders nothing (no panel, no
+  // error). On timeout/failure the tutor is simply shown as unavailable.
   useEffect(() => {
-    fetch("/api/graha-ai/check")
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    fetch("/api/graha-ai/check", { signal: controller.signal })
       .then((r) => r.json())
       .then((d: { available: boolean }) => setHasKey(d.available))
-      .catch(() => setHasKey(false));
+      .catch(() => setHasKey(false))
+      .finally(() => clearTimeout(timer));
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -123,21 +133,28 @@ export default function GrahaAIChat({ chartId, focus, compact, interests, sugges
         const { done, value } = await reader.read();
         if (done) break;
         accumulated += decoder.decode(value, { stream: true });
-        setMessages((prev) => {
-          const next = [...prev];
-          next[next.length - 1] = { role: "assistant", content: accumulated };
-          return next;
-        });
+        // Snapshot into a fresh const: the updater below must not close
+        // over the mutated `accumulated` variable (react-hooks/immutability).
+        const text = accumulated;
+        setMessages((prev) => [
+          ...prev.slice(0, -1),
+          { role: "assistant", content: text },
+        ]);
+      }
+
+      // Streaming ended (or never started — e.g. res.body was null) without
+      // producing any text: don't leave the placeholder stuck on "thinking…".
+      if (!accumulated.trim()) {
+        setMessages((prev) => [
+          ...prev.slice(0, -1),
+          { role: "assistant", content: ERROR_TEXT },
+        ]);
       }
     } catch {
-      setMessages((prev) => {
-        const next = [...prev];
-        next[next.length - 1] = {
-          role: "assistant",
-          content: ERROR_TEXT,
-        };
-        return next;
-      });
+      setMessages((prev) => [
+        ...prev.slice(0, -1),
+        { role: "assistant", content: ERROR_TEXT },
+      ]);
     } finally {
       setStreaming(false);
     }
@@ -164,11 +181,8 @@ export default function GrahaAIChat({ chartId, focus, compact, interests, sugges
           }}
         >
           <p style={{ fontSize: "0.82rem", color: "var(--muted)", lineHeight: 1.6 }}>
-            Add a{" "}
-            <span style={{ color: "var(--brass)" }}>GEMINI_API_KEY</span>
-            {" "}from{" "}
-            <span style={{ color: "var(--parchment)" }}>aistudio.google.com/app/apikey</span>
-            {" "}to your <code style={{ color: "var(--brass)", fontSize: "0.78rem" }}>.env</code> to unlock GRAHA AI.
+            GRAHA AI is unavailable right now — the tutor is coming soon.
+            You can still explore the readings on this page.
           </p>
         </div>
       </div>

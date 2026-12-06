@@ -15,6 +15,7 @@ import {
   resolveLifeArea,
   type LifeAreaId,
 } from "@/lib/lifeAreas";
+import { MAX_INTENT_NOTE_LENGTH } from "@/lib/validation";
 
 // prefers-reduced-motion is honored globally in app/globals.css (it clamps all
 // transition-durations), so transitions below degrade gracefully on their own.
@@ -190,7 +191,7 @@ export default function InterestStep({ value, onChange }: Props) {
           value={value.intentNote}
           onChange={(e) => onChange({ ...value, intentNote: e.target.value })}
           placeholder="e.g. a decision I'm weighing, a phase I'm in…"
-          maxLength={140}
+          maxLength={MAX_INTENT_NOTE_LENGTH}
           autoComplete="off"
           style={{
             padding: "13px 16px",

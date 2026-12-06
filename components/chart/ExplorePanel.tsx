@@ -23,7 +23,7 @@ export default function ExplorePanel({
   chart, placements, selectedBody, selectedHouse, chartId, interests,
 }: Props) {
   const result = useMemo(() => {
-    if (selectedBody === "lagna" || selectedBody === null && selectedHouse === null) {
+    if (selectedBody === "lagna" || (selectedBody === null && selectedHouse === null)) {
       if (selectedBody === "lagna") {
         return { type: "lagna" as const, data: composeLagnaReading(chart.lagnaSign, placements) };
       }

@@ -1,8 +1,8 @@
 "use client";
 
-import { useMemo, useState, useRef, useEffect, useCallback } from "react";
+import { useMemo, useState, useRef, useEffect } from "react";
 import type { Placement } from "@/lib/astro/computeChart";
-import { GRAHA_GLYPHS, kb, type GrahaId } from "@/lib/kb";
+import { GRAHA_GLYPHS, kb, signToNumber, type GrahaId } from "@/lib/kb";
 import { GRAHA_COLORS } from "@/lib/grahaColors";
 
 // ── Animation config ──────────────────────────────────────────────────────────
@@ -414,12 +414,25 @@ export default function NorthIndianChart({
               const color = colors?.core ?? "#C8A24A";
 
               // Position tokens below the pill label
-              // Single planet: centered; multiple: 2-column grid
+              // Single planet: centered; multiple: 2-column grid.
+              // 3+ planets in a house crowd: shrink the tokens and tighten the
+              // grid so rows don't overlap, then shift the whole stack so its
+              // last row stays inside the chart (a bottom-house stack used to
+              // spill past the bottom edge, e.g. Guru in house 8 at ~99%).
               const isSingle = planets.length === 1;
+              const crowded = planets.length >= 3;
               const row = Math.floor(i / 2);
+              const rows = Math.ceil(planets.length / 2);
               const colDir = isSingle ? 0 : (i % 2 === 0 ? -1 : 1);
-              const px = cxPct + colDir * 4.5;
-              const py = cyPct + 7.5 + row * 7;
+              const colStep = crowded ? 4 : 4.5;
+              const rowStep = crowded ? 6.5 : 7;
+              const startOffset = crowded ? 6 : 7.5;
+              const px = Math.min(Math.max(cxPct + colDir * colStep, 5.5), 94.5);
+              const stackTop = cyPct + startOffset;
+              // Keep the last row on-chart; shift the stack up, never down past
+              // the first row's natural position.
+              const overflow = Math.max(0, stackTop + (rows - 1) * rowStep - 92);
+              const py = Math.min(Math.max(stackTop + row * rowStep - overflow, 6), 92);
 
               // Staggered pop-in
               const popDelay = `${1.1 + h * 0.025 + i * 0.06}s`;
@@ -456,13 +469,15 @@ export default function NorthIndianChart({
                       background: `${color}14`,
                       border: isSel ? `1.5px solid ${color}70` : `1px solid ${color}35`,
                       boxShadow: isSel ? `0 0 12px ${color}40, inset 0 0 8px ${color}10` : "none",
+                      padding: crowded ? "3px 5px" : undefined,
+                      gap: crowded ? 1 : undefined,
                     }}
                   >
                     {/* Glyph — spins in-place when CHART_ANIMATION=in-place */}
                     <span
                       className="planet-glyph"
                       style={{
-                        fontSize: size < 320 ? 11 : 14,
+                        fontSize: size < 320 ? 11 : crowded ? 12 : 14,
                         color,
                         textShadow,
                         fontFamily: "serif",
@@ -476,7 +491,7 @@ export default function NorthIndianChart({
                     </span>
                     {/* Short name label */}
                     <span style={{
-                      fontSize: size < 320 ? 6 : 7.5,
+                      fontSize: size < 320 ? 6 : crowded ? 7 : 7.5,
                       color,
                       fontFamily: "var(--font-ui,system-ui)",
                       fontWeight: 700,
@@ -503,7 +518,9 @@ export default function NorthIndianChart({
           const gid = tooltip.body as GrahaId;
           const graha = kb.grahas[gid];
           const pl = placements.find((p) => p.body === tooltip.body);
-          const signNum = pl?.sign ? Number(pl.sign) : 0;
+          // pl.sign is a SignId string ("sagittarius", …) — Number() on it is
+          // NaN. signToNumber maps it to the 1–12 sign number for the table.
+          const signNum = pl?.sign ? signToNumber(pl.sign) : 0;
           const color = GRAHA_COLORS[gid as keyof typeof GRAHA_COLORS]?.core ?? "#C8A24A";
           return (
             <div

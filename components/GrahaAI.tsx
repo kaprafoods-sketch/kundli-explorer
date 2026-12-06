@@ -11,7 +11,6 @@ import {
 } from "@/lib/kb";
 import { GRAHA_COLORS } from "@/lib/grahaColors";
 import {
-  computeDignity,
   computeAspects,
   composeReading,
 } from "@/lib/engine";
@@ -1119,13 +1118,16 @@ export default function GrahaAI({ chart, embedded = false }: Props) {
   const [activeTab, setActiveTab] = useState<BottomTab>("topics");
   const [sanskrit, setSanskrit] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [reducedMotion, setReducedMotion] = useState(false);
+  // Check prefers-reduced-motion (initial value read lazily so the
+  // effect only subscribes to changes — no setState inside the effect).
+  const [reducedMotion, setReducedMotion] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
   const searchRef = useRef<HTMLInputElement>(null);
-
-  // Check prefers-reduced-motion
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReducedMotion(mq.matches);
     const handler = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);

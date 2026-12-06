@@ -1,19 +1,13 @@
 /**
  * Validation contract for createChartAction (Task P4).
  *
- * Tests the exported zod schema in isolation: the heavy server-side deps
- * (next/navigation, next/headers, supabase, computeChart) are mocked so
- * these tests run fast with no DB, no ephemeris, and no Next context.
+ * Tests the exported zod schema in isolation. The schema lives in the plain
+ * module `@/lib/validation` (B2), so no server-side deps need mocking here.
  */
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 
-vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
-vi.mock("next/headers", () => ({ cookies: vi.fn() }));
-vi.mock("@/lib/supabase", () => ({ supabase: {} }));
-vi.mock("@/lib/astro/computeChart", () => ({ computeChart: vi.fn() }));
-
-import { createChartInputSchema } from "@/app/actions/createChart";
+import { createChartInputSchema } from "@/lib/validation";
 
 const VALID = {
   name: "Aarav Sharma",
@@ -76,6 +70,27 @@ describe("createChartInputSchema", () => {
   it("rejects missing date", () => fails({ ...VALID, date: undefined }));
   it("rejects a year outside the supported ephemeris range", () =>
     fails({ ...VALID, date: "1800-05-15" }));
+  it("rejects a future birth date (tomorrow)", () => {
+    const t = new Date();
+    t.setDate(t.getDate() + 1);
+    const s = [
+      t.getFullYear(),
+      String(t.getMonth() + 1).padStart(2, "0"),
+      String(t.getDate()).padStart(2, "0"),
+    ].join("-");
+    fails({ ...VALID, date: s });
+  });
+  it("rejects a far-future date inside the year range", () =>
+    fails({ ...VALID, date: "2100-12-31" }));
+  it("accepts today's date", () => {
+    const t = new Date();
+    const s = [
+      t.getFullYear(),
+      String(t.getMonth() + 1).padStart(2, "0"),
+      String(t.getDate()).padStart(2, "0"),
+    ].join("-");
+    expect(createChartInputSchema.safeParse({ ...VALID, date: s }).success).toBe(true);
+  });
 
   // ── Time of day ───────────────────────────────────────────────────
   it("rejects hour 25", () => fails({ ...VALID, time: "25:00" }));
@@ -96,11 +111,11 @@ describe("createChartInputSchema", () => {
       createChartInputSchema.safeParse({ ...VALID, name: "a".repeat(100) })
         .success
     ).toBe(true));
-  it("rejects an intent note longer than 500 chars", () =>
-    fails({ ...VALID, intentNote: "a".repeat(501) }));
-  it("accepts a 500-char intent note", () =>
+  it("rejects an intent note longer than 140 chars (m12: matches the UI cap)", () =>
+    fails({ ...VALID, intentNote: "a".repeat(141) }));
+  it("accepts a 140-char intent note", () =>
     expect(
-      createChartInputSchema.safeParse({ ...VALID, intentNote: "a".repeat(500) })
+      createChartInputSchema.safeParse({ ...VALID, intentNote: "a".repeat(140) })
         .success
     ).toBe(true));
   it("accepts a null intent note", () =>
@@ -133,6 +148,15 @@ describe("createChartInputSchema", () => {
     if (!r.success) {
       for (const issue of r.error.issues) {
         expect(issue.message).not.toMatch(/stack|undefined|NaN|ZodError/i);
+        expect(issue.message.length).toBeGreaterThan(0);
+      }
+    }
+  });
+  it("reports a missing date with a user-readable message, not zod internals (X1)", () => {
+    const r = fails({ ...VALID, date: undefined });
+    if (!r.success) {
+      for (const issue of r.error.issues) {
+        expect(issue.message).not.toMatch(/received null|received undefined|Invalid input/i);
         expect(issue.message.length).toBeGreaterThan(0);
       }
     }

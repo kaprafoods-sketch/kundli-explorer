@@ -22,8 +22,14 @@ function formatDate(d: Date): string {
   return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
+// Local-calendar date (YYYY-MM-DD). The displayed date is local, so the
+// fetched date must be built from local parts — toISOString() is UTC-based
+// and is off by one near local midnight.
 function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 function ordinal(n: number): string {
@@ -257,21 +263,42 @@ export default function TransitsTab({ chart }: Props) {
   const [loading, setLoading] = useState(true);
   const [flash, setFlash] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Aborts the in-flight fetch when a newer scrub supersedes it, so an
+  // older response can never overwrite newer results.
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchTransits = useCallback((off: number) => {
-    setLoading(true);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    // No setLoading(true) here: this runs from an effect on mount, and
+    // loading already starts true; scrubbing sets it in the event handler.
     const d = offsetToDate(off);
     const url = `/api/transits?lagnaSign=${chart.lagnaSign}${off !== 0 ? `&date=${isoDate(d)}` : ""}`;
-    fetch(url)
-      .then((r) => r.json())
+    fetch(url, { signal: controller.signal })
+      .then((r) => {
+        if (!r.ok) throw new Error(`Transits request failed: HTTP ${r.status}`);
+        return r.json();
+      })
       .then((data) => {
+        if (controller.signal.aborted) return;
         setTransits(data.transits);
         setLoading(false);
         setFlash(true);
         setTimeout(() => setFlash(false), 400);
       })
-      .catch(() => setLoading(false));
+      .catch((err: unknown) => {
+        // Aborted by a newer scrub — the newer fetch owns the loading state.
+        if (err instanceof Error && err.name === "AbortError") return;
+        // Clear stale results: showing the previous date's cards under the
+        // new date's label would be worse than the error message.
+        setTransits(null);
+        setLoading(false);
+      });
   }, [chart.lagnaSign]);
+
+  // Abort any in-flight fetch on unmount.
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
     fetchTransits(0);
@@ -279,6 +306,7 @@ export default function TransitsTab({ chart }: Props) {
 
   const handleOffsetChange = (v: number) => {
     setOffset(v);
+    setLoading(true);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => fetchTransits(v), 280);
   };

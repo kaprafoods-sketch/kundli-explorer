@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import type { ChartRow } from "@/lib/types";
 import type { NatalChart } from "@/lib/astro/computeChart";
+import { formatDob } from "@/lib/formatDob";
 import { GRAHA_GLYPHS } from "@/lib/kb";
 import { renameProfile, deleteProfile } from "@/app/actions/profiles";
 
@@ -17,14 +18,20 @@ interface Props {
 export default function ProfileCard({ profile, onDeleted, onRenamed }: Props) {
   const chart = profile.data as NatalChart;
   const [editing, setEditing] = useState(false);
-  const [nameVal, setNameVal] = useState(profile.name);
+  // m10: a row whose `name`/`data` doesn't match the type (null at
+  // runtime) must not crash the card — degrade to blanks/dashes.
+  const [nameVal, setNameVal] = useState(profile.name ?? "");
   const [relationVal, setRelationVal] = useState(profile.relation ?? "");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState("");
 
-  const lagnaSign = chart.lagnaSign;
-  const moonPlacement = chart.placements.find((p) => p.body === "moon");
+  // m10: `chart` itself may be null and `placements` may be missing on a
+  // malformed row — `chart.placements.find` threw. Fall back to "—"/none.
+  const lagnaSign = chart?.lagnaSign;
+  const moonPlacement = (Array.isArray(chart?.placements) ? chart.placements : []).find(
+    (p) => p.body === "moon",
+  );
 
   // Sign name lookup by number (1–12)
   const SIGN_NAMES = [
@@ -36,9 +43,9 @@ export default function ProfileCard({ profile, onDeleted, onRenamed }: Props) {
     "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces",
   ];
 
-  const lagnaName = SIGN_NAMES[lagnaSign] ?? "—";
-  const lagnaEn = SIGN_EN[lagnaSign] ?? "";
-  const moonSignName = moonPlacement ? SIGN_NAMES[moonPlacement.signNum] : "";
+  const lagnaName = typeof lagnaSign === "number" ? (SIGN_NAMES[lagnaSign] ?? "—") : "—";
+  const lagnaEn = typeof lagnaSign === "number" ? (SIGN_EN[lagnaSign] ?? "") : "";
+  const moonSignName = moonPlacement ? (SIGN_NAMES[moonPlacement.signNum] ?? "") : "";
 
   function handleSave() {
     if (!nameVal.trim()) { setError("Name is required"); return; }
@@ -128,7 +135,7 @@ export default function ProfileCard({ profile, onDeleted, onRenamed }: Props) {
       {/* Chart details */}
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <p style={{ fontSize: "0.82rem", color: "var(--muted)" }}>
-          {profile.dob.split("T")[0]}
+          {formatDob(profile.dob)}
         </p>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
           <span style={{ fontSize: "0.8rem", color: "var(--parchment)" }}>
@@ -177,7 +184,7 @@ export default function ProfileCard({ profile, onDeleted, onRenamed }: Props) {
             {isPending ? "Saving…" : "Save"}
           </button>
           <button
-            onClick={() => { setEditing(false); setNameVal(profile.name); setRelationVal(profile.relation ?? ""); }}
+            onClick={() => { setEditing(false); setNameVal(profile.name ?? ""); setRelationVal(profile.relation ?? ""); }}
             style={{ fontSize: "0.8rem", padding: "6px 12px", borderRadius: 6, background: "none", color: "var(--muted)", border: "1px solid var(--faint)", cursor: "pointer" }}
           >
             Cancel

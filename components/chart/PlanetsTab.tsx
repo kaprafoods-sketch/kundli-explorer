@@ -52,13 +52,31 @@ interface PlanetData {
   glowColor: string; // dignity-modified accent color
 }
 
+// ── Deterministic PRNG (mulberry32) ──────────────────────────────────────────
+// Particle layouts must be stable across renders, so Math.random() — impure
+// during render — is never called here. Same seed ⇒ same layout every time.
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 // ── Hooks ─────────────────────────────────────────────────────────────────────
 
 function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
+  // Initial value read lazily so the effect only subscribes to changes —
+  // no setState inside the effect.
+  const [reduced, setReduced] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReduced(mq.matches);
     const h = (e: MediaQueryListEvent) => setReduced(e.matches);
     mq.addEventListener("change", h);
     return () => mq.removeEventListener("change", h);
@@ -216,22 +234,23 @@ function ShadowNebula({ data, onHover, onClick }: {
   const dragOrigin = useRef({ x: 0, y: 0 });
 
   const geo = useMemo(() => {
+    const rand = mulberry32(data.grahaId === "rahu" ? 0x5eed1 : 0x5eed2);
     const pos  = new Float32Array(N * 3);
     const seed = new Float32Array(N);
     for (let i = 0; i < N; i++) {
-      const r = Math.pow(Math.random(), 0.6) * 0.72;
-      const u = Math.random() * Math.PI * 2;
-      const v = Math.acos(2 * Math.random() - 1);
+      const r = Math.pow(rand(), 0.6) * 0.72;
+      const u = rand() * Math.PI * 2;
+      const v = Math.acos(2 * rand() - 1);
       pos[i*3]   = r * Math.sin(v) * Math.cos(u);
       pos[i*3+1] = r * Math.sin(v) * Math.sin(u) * 0.8;
       pos[i*3+2] = r * Math.cos(v);
-      seed[i] = Math.random() * Math.PI * 2;
+      seed[i] = rand() * Math.PI * 2;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     g.setAttribute("seed",     new THREE.BufferAttribute(seed, 1));
     return g;
-  }, []);
+  }, [data.grahaId]);
 
   const home = useMemo(() => Float32Array.from(geo.attributes.position.array as Float32Array), [geo]);
 
@@ -331,25 +350,32 @@ function ElementParticles({ element, palette }: {
   const ref = useRef<THREE.Points>(null!);
 
   const geo = useMemo(() => {
+    // Seed from the element name so each element gets its own stable layout.
+    let h = 0x811c9dc5;
+    for (let k = 0; k < element.length; k++) { h = Math.imul(h ^ element.charCodeAt(k), 0x01000193); }
+    const rand = mulberry32(h >>> 0);
     const pos  = new Float32Array(N * 3);
     const seed = new Float32Array(N);
     for (let i = 0; i < N; i++) {
-      const rad = 1.9 + Math.random() * 2.2;
-      const u = Math.random() * Math.PI * 2;
-      const v = Math.acos(2 * Math.random() - 1);
+      const rad = 1.9 + rand() * 2.2;
+      const u = rand() * Math.PI * 2;
+      const v = Math.acos(2 * rand() - 1);
       pos[i*3]   = rad * Math.sin(v) * Math.cos(u);
       pos[i*3+1] = rad * Math.sin(v) * Math.sin(u);
       pos[i*3+2] = rad * Math.cos(v);
-      seed[i] = Math.random() * Math.PI * 2;
+      seed[i] = rand() * Math.PI * 2;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     g.setAttribute("seed",     new THREE.BufferAttribute(seed, 1));
     return g;
-  }, []);
+  }, [element]);
 
   const home = useMemo(() => Float32Array.from(geo.attributes.position.array as Float32Array), [geo]);
   useEffect(() => () => geo.dispose(), [geo]);
+  // Accumulated earth-rotation angle — kept in a ref so the frame loop
+  // never mutates `home` (the memoised base positions stay read-only).
+  const earthAngle = useRef(0);
 
   const em = ELEMENT_MOTION[element] ?? { speed: 0.5, turb: 0.5 };
 
@@ -379,11 +405,12 @@ function ElementParticles({ element, palette }: {
         const e = 1 + Math.sin(t * 0.4 * em.speed + s) * 0.18;
         arr[ix] = hx * e; arr[ix+1] = hy * e; arr[ix+2] = hz * e;
       } else { // earth — steady slow orbit
-        const c = Math.cos(0.0005 * em.speed), sn = Math.sin(0.0005 * em.speed);
+        earthAngle.current += 0.0005 * em.speed;
+        const c = Math.cos(earthAngle.current), sn = Math.sin(earthAngle.current);
         const nx = hx * c - hz * sn, nz = hx * sn + hz * c;
-        arr[ix] = nx; home[ix] = nx;
+        arr[ix] = nx;
         arr[ix+1] = hy;
-        arr[ix+2] = nz; home[ix+2] = nz;
+        arr[ix+2] = nz;
       }
     }
     ref.current.geometry.attributes.position.needsUpdate = true;

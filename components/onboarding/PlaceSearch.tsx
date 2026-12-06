@@ -19,38 +19,72 @@ export interface PlaceValue {
 
 interface Props {
   value: PlaceValue | null;
-  onChange: (v: PlaceValue) => void;
+  // Nullable: retyping after a pick clears the pick (onChange(null)),
+  // which is how the form knows the coordinates are stale.
+  onChange: (v: PlaceValue | null) => void;
 }
 
 export default function PlaceSearch({ value, onChange }: Props) {
   const [query, setQuery] = useState(value?.display ?? "");
   const [results, setResults] = useState<GeoResult[]>([]);
   const [loading, setLoading] = useState(false);
+  // User-facing search state: null while idle/loading, otherwise the reason
+  // no results are shown (empty result set vs. network/server failure).
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [manualLat, setManualLat] = useState(value ? String(value.lat) : "");
   const [manualLon, setManualLon] = useState(value ? String(value.lon) : "");
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Aborts the previous geocode request so a slow older response can never
+  // overwrite newer results (same out-of-order class as the transits race).
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   const search = useCallback(async (q: string) => {
-    if (q.length < 2) { setResults([]); return; }
+    if (q.length < 2) { setResults([]); setSearchError(null); return; }
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setLoading(true);
+    setSearchError(null);
     try {
       const res = await fetch(
-        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=7&language=en&format=json`
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=7&language=en&format=json`,
+        { signal: controller.signal }
       );
+      if (!res.ok) {
+        setResults([]);
+        setSearchError("Place search is unavailable right now — check your connection and try again.");
+        return;
+      }
       const data = await res.json();
-      setResults(data.results ?? []);
-    } catch {
+      if (controller.signal.aborted) return;
+      const found: GeoResult[] = data.results ?? [];
+      setResults(found);
+      if (found.length === 0) {
+        setSearchError(`No places found for "${q}" — try a different spelling.`);
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === "AbortError") return;
       setResults([]);
+      setSearchError("Couldn't reach place search — check your connection and try again.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
   function handleInput(e: React.ChangeEvent<HTMLInputElement>) {
     const q = e.target.value;
     setQuery(q);
-    if (value) onChange({ ...value, display: q });
+    // Retyping after a pick invalidates the picked coordinates: clear them
+    // so the form can't be submitted for the previously selected city.
+    // BirthForm passes React setPlace here (it accepts null and disables
+    // Continue when place is null).
+    if (value && q !== value.display) {
+      onChange(null);
+      setManualLat("");
+      setManualLon("");
+    }
+    setSearchError(null);
     clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => search(q), 220);
   }
@@ -59,6 +93,7 @@ export default function PlaceSearch({ value, onChange }: Props) {
     const display = [city.name, city.admin1, city.country].filter(Boolean).join(", ");
     setQuery(display);
     setResults([]);
+    setSearchError(null);
     setManualLat(city.latitude.toFixed(4));
     setManualLon(city.longitude.toFixed(4));
     onChange({ display, lat: city.latitude, lon: city.longitude });
@@ -67,9 +102,15 @@ export default function PlaceSearch({ value, onChange }: Props) {
   function applyManual() {
     const lat = parseFloat(manualLat);
     const lon = parseFloat(manualLon);
-    if (!isNaN(lat) && !isNaN(lon)) {
-      onChange({ display: query || `${lat.toFixed(4)}, ${lon.toFixed(4)}`, lat, lon });
+    if (isNaN(lat) || isNaN(lon)) return;
+    // Validate ranges client-side: out-of-range coordinates used to pass the
+    // Continue gate and only fail at submit with a server error.
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      setSearchError("Latitude must be between −90 and 90, longitude between −180 and 180.");
+      return;
     }
+    setSearchError(null);
+    onChange({ display: query || `${lat.toFixed(4)}, ${lon.toFixed(4)}`, lat, lon });
   }
 
   return (
@@ -181,6 +222,22 @@ export default function PlaceSearch({ value, onChange }: Props) {
             </li>
           ))}
         </ul>
+      )}
+
+      {/* No-results / offline state — shown only once a search has finished */}
+      {!loading && searchError && results.length === 0 && (
+        <p
+          role="status"
+          style={{
+            margin: 0,
+            fontSize: 12.5,
+            color: "rgba(224,112,112,0.9)",
+            fontFamily: "var(--font-ui, system-ui)",
+            lineHeight: 1.5,
+          }}
+        >
+          {searchError}
+        </p>
       )}
 
       {/* Selected city pill */}

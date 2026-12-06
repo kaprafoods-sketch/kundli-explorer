@@ -2,9 +2,15 @@
 
 import { redirect } from "next/navigation";
 import { cookies, headers } from "next/headers";
-import { z } from "zod";
-import { supabase } from "@/lib/supabase";
 import { computeChart, type ChartInput } from "@/lib/astro/computeChart";
+import {
+  createChartInputSchema,
+  DEFAULT_CHART_NAME,
+} from "@/lib/validation";
+import {
+  isChartPersistenceConfigured,
+  saveEphemeralChart,
+} from "@/lib/ephemeralCharts";
 import {
   checkRateLimit,
   rateLimitKey,
@@ -12,68 +18,35 @@ import {
   CREATE_CHART_RATE_LIMIT,
 } from "@/lib/rateLimit";
 
-/** True only for real calendar dates (handles leap years and month lengths). */
-function isRealCalendarDate(year: number, month: number, day: number): boolean {
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const dt = new Date(Date.UTC(year, month - 1, day));
-  return (
-    dt.getUTCFullYear() === year &&
-    dt.getUTCMonth() === month - 1 &&
-    dt.getUTCDate() === day
-  );
-}
+// The validation schema lives in lib/validation.ts (plain module): a
+// "use server" file may only export async functions, so the zod object
+// cannot be defined here (B2).
+export type { CreateChartInput } from "@/lib/validation";
 
 /**
- * Server-boundary input validation for chart creation.
- * Every external (FormData) value is checked here; downstream code
- * (computeChart, supabase) only ever sees the parsed, typed value.
+ * How long the Supabase insert may take before the wizard gives up with a
+ * user-safe error instead of spinning forever. Supabase round-trips have
+ * been observed to stall for 120s+ in this environment (see M3); a hung
+ * submit is worse than a clear "try again".
  */
-export const createChartInputSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(1, "Please enter a name.")
-    .max(100, "Name must be 100 characters or fewer."),
-  date: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Please enter a valid birth date.")
-    .refine(
-      (s) => {
-        const [y, m, d] = s.split("-").map(Number);
-        // Year bound keeps dates inside the ephemeris' supported range.
-        return y >= 1900 && y <= 2100 && isRealCalendarDate(y, m, d);
-      },
-      "Please enter a real calendar date."
-    ),
-  time: z
-    .string()
-    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Please enter a valid birth time (HH:MM).")
-    .optional(),
-  timeKnown: z.boolean(),
-  lat: z
-    .number({ error: "Latitude must be a number." })
-    .min(-90, "Latitude must be between −90 and 90.")
-    .max(90, "Latitude must be between −90 and 90."),
-  lon: z
-    .number({ error: "Longitude must be a number." })
-    .min(-180, "Longitude must be between −180 and 180.")
-    .max(180, "Longitude must be between −180 and 180."),
-  interests: z
-    .array(z.string().trim().min(1).max(50, "Each interest must be 50 characters or fewer."))
-    .max(10, "Choose at most 10 interests."),
-  depth: z.enum(["quick", "deep"]),
-  intentNote: z
-    .string()
-    .trim()
-    .max(500, "Your note must be 500 characters or fewer.")
-    .nullable(),
-}).refine((v) => !v.timeKnown || v.time !== undefined, {
-  message: "Please enter your birth time, or mark it as unknown.",
-  path: ["time"],
-});
+const INSERT_TIMEOUT_MS = 20_000;
 
-export type CreateChartInput = z.infer<typeof createChartInputSchema>;
+/** Generic user-safe message for any persistence failure (m4): never raw DB text. */
+const SAVE_FAILED_MESSAGE = "We couldn't save your chart. Please try again in a moment.";
+
+async function withTimeout<T>(promise: PromiseLike<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("insert-timeout")), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export async function createChartAction(formData: FormData) {
   // ── Rate limit (P5): at most 5 chart creations per owner token (or client
@@ -106,7 +79,7 @@ export async function createChartAction(formData: FormData) {
   // ── Validate at the server boundary: reject bad input with a clean,
   // user-safe error instead of letting invalid data crash the action. ──
   const parsed = createChartInputSchema.safeParse({
-    name: ((formData.get("name") as string) ?? "").trim() || "Chart",
+    name: ((formData.get("name") as string) ?? "").trim() || DEFAULT_CHART_NAME,
     date: formData.get("date"),
     time: timeStr,
     timeKnown: formData.get("timeKnown") !== "false",
@@ -163,9 +136,13 @@ export async function createChartAction(formData: FormData) {
     });
   }
 
-  const { data: record, error } = await supabase
-    .from("Chart")
-    .insert({
+  // ── Key-free path: when Supabase is not configured, the chart is computed
+  // by the pure engine above and kept in server memory instead of being
+  // persisted — the wizard → chart flow works with no keys at all. The
+  // redirect target is the same /chart/[id] route (id prefixed `eph_`); the
+  // chart page must check the ephemeral store before Supabase.
+  if (!isChartPersistenceConfigured()) {
+    const ephemeralId = saveEphemeralChart({
       name,
       dob: chart.meta.dob,
       lat,
@@ -177,13 +154,53 @@ export async function createChartAction(formData: FormData) {
       interests: validInterests,
       depth,
       intentNote,
-    })
-    .select("id")
-    .single();
+    });
+    redirect(`/chart/${ephemeralId}`);
+  }
+
+  // Lazily import the Supabase client only on the persist path: a static
+  // import would throw at module load when the keys are absent (B1) and
+  // take the key-free path above down with it.
+  const { supabase } = await import("@/lib/supabase");
+
+  let record: { id: string } | null;
+  let error: { message: string } | null;
+  try {
+    ({ data: record, error } = await withTimeout(
+      supabase
+        .from("Chart")
+        .insert({
+          name,
+          dob: chart.meta.dob,
+          lat,
+          lon,
+          tz: chart.meta.tz,
+          ayanamsha: chart.meta.ayanamsha,
+          data: chart,
+          ownerToken,
+          interests: validInterests,
+          depth,
+          intentNote,
+        })
+        .select("id")
+        .single(),
+      INSERT_TIMEOUT_MS
+    ));
+  } catch (e) {
+    // Insert stalled or threw (e.g. the Supabase round-trip hung): fail
+    // with the generic message, never the raw error.
+    console.error("[createChartAction] insert failed/timed out:", e);
+    throw new Error(SAVE_FAILED_MESSAGE);
+  }
 
   if (error) {
     console.error("[createChartAction] insert failed:", error);
-    throw new Error(error.message);
+    throw new Error(SAVE_FAILED_MESSAGE);
+  }
+
+  if (!record) {
+    console.error("[createChartAction] insert returned no error but no record.");
+    throw new Error(SAVE_FAILED_MESSAGE);
   }
 
   redirect(`/chart/${record.id}`);

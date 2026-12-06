@@ -34,10 +34,15 @@ type GrahaConfig = typeof GRAHAS[number];
 // ── Reduced-motion hook ───────────────────────────────────────────────────────
 
 function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
+  // Initial value read lazily so the effect only subscribes to changes —
+  // no setState inside the effect.
+  const [reduced, setReduced] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReduced(mq.matches);
     const handler = (e: MediaQueryListEvent) => setReduced(e.matches);
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);
@@ -227,9 +232,10 @@ function Scene({ reduced, onHover, onClick }: {
   onHover: (id: string | null) => void;
   onClick: (g: GrahaConfig) => void;
 }) {
-  // Stable random initial angles per planet
+  // Stable initial angles per planet (golden-ratio offsets — deterministic
+  // so the layout is identical on every render; Math.random() is impure).
   const initialAngles = useMemo(
-    () => GRAHAS.map((_, i) => (i / GRAHAS.length) * Math.PI * 2 + Math.random() * 0.5),
+    () => GRAHAS.map((_, i) => (i / GRAHAS.length) * Math.PI * 2 + ((i * 0.6180339887498949) % 1) * 0.5),
     []
   );
 
@@ -244,7 +250,9 @@ function Scene({ reduced, onHover, onClick }: {
       <directionalLight position={[8, 3, 4]} intensity={0.6} color="#C8A24A" />
 
       <Stars radius={90} depth={60} count={reduced ? 2000 : 5000} factor={3.5} saturation={0} fade />
-      <Environment preset="night" />
+      {/* Self-hosted HDR (public/dikhololo_night_1k.hdr) — previously the
+          drei "night" preset fetched this from the pmndrs CDN at runtime. */}
+      <Environment files="/dikhololo_night_1k.hdr" />
 
       <OrbitControls
         enableRotate
@@ -261,7 +269,7 @@ function Scene({ reduced, onHover, onClick }: {
       />
 
       {/* Orbit rings */}
-      {GRAHAS.filter(g => g.orbit > 0).map((g, i) => (
+      {GRAHAS.filter(g => g.orbit > 0).map((g) => (
         <OrbitRing key={`ring-${g.id}`} radius={g.orbit} />
       ))}
 
@@ -344,7 +352,9 @@ function PlanetCard({ graha, onClose }: { graha: GrahaConfig; onClose: () => voi
 export default function SolarSystemHero() {
   const reduced = useReducedMotion();
   const [activeGraha, setActiveGraha] = useState<GrahaConfig | null>(null);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  // hoveredId is tracked only to feed the hover callback; the value itself
+  // is never read by this component.
+  const [, setHoveredId] = useState<string | null>(null);
 
   const handleClick = useCallback((g: GrahaConfig) => setActiveGraha(g), []);
   const handleHover = useCallback((id: string | null) => setHoveredId(id), []);

@@ -1,6 +1,7 @@
 "use server";
 
 import path from "path";
+import { createRequire } from "node:module";
 import { DateTime } from "luxon";
 import { GRAHA_IDS, signFromNumber, type GrahaId } from "@/lib/kb";
 import type { SignId } from "@/lib/kb";
@@ -8,9 +9,14 @@ import type { SignId } from "@/lib/kb";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let swe: any;
 
+// sweph is a CJS native binding, loaded lazily so the module can be
+// imported without pulling the native code into the client/edge bundle.
+// Loaded via createRequire (not a bare require()) to satisfy lint.
+const loadCjs = createRequire(path.join(process.cwd(), "package.json"));
+
 function getSwe() {
   if (!swe) {
-    swe = require("sweph");
+    swe = loadCjs("sweph");
     swe.set_ephe_path(path.join(process.cwd(), "ephe"));
   }
   return swe;

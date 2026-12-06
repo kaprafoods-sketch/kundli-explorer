@@ -1,36 +1,13 @@
 /**
- * instrumentation.ts — runs once at Next.js server startup (Node runtime).
+ * instrumentation.ts — runs once at Next.js server startup.
  *
- * Sets GEO_TZ_DATA_PATH programmatically so geo-tz finds its timezone data
- * in every environment (dev, `next start`, Vercel serverless). Without this,
- * Turbopack mangles geo-tz's `__dirname`-based lookup into a bogus
- * `/ROOT/node_modules/...` path and every chart render crashes with ENOENT.
- * An explicitly set GEO_TZ_DATA_PATH env var still takes precedence.
+ * Intentionally a no-op. The GEO_TZ_DATA_PATH fix used to live here, but
+ * instrumentation.ts is bundled for the Edge Runtime too, and ANY Node.js
+ * API in this file (node:module / node:path / node:url / process.cwd)
+ * makes `next build` emit Edge Runtime warnings. The fix now lives in
+ * lib/geoTzEnv.ts, imported first by the server-only computeChart.ts —
+ * see that file for the ordering note.
  */
 export async function register() {
-  if (process.env.NEXT_RUNTIME === "edge") return;
-  if (process.env.GEO_TZ_DATA_PATH) return;
-
-  try {
-    const mod = await import("node:module");
-    const path = await import("node:path");
-    const { pathToFileURL } = await import("node:url");
-
-    let base: string;
-    if (typeof import.meta?.url === "string") {
-      base = import.meta.url;
-    } else if (typeof __filename === "string") {
-      base = pathToFileURL(__filename).href;
-    } else {
-      return;
-    }
-
-    const require = mod.createRequire(base);
-    // NOTE: resolve the package entry, not "geo-tz/package.json" — the
-    // package's `exports` map does not expose ./package.json.
-    const entry = require.resolve("geo-tz");
-    process.env.GEO_TZ_DATA_PATH = path.join(path.dirname(entry), "..", "data");
-  } catch {
-    // Leave unset; geo-tz will raise its own descriptive error.
-  }
+  // No-op by design; see lib/geoTzEnv.ts.
 }

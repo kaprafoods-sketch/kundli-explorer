@@ -7,6 +7,7 @@ import BirthTimeSelector, { type BirthTimeSelectorValue } from "./onboarding/Bir
 import PlaceSearch, { type PlaceValue } from "./onboarding/PlaceSearch";
 import OnboardingProgress from "./onboarding/OnboardingProgress";
 import InterestStep, { type InterestValue, DEFAULT_INTEREST } from "./onboarding/InterestStep";
+import { DEFAULT_CHART_NAME } from "@/lib/validation";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -79,7 +80,7 @@ export default function BirthForm() {
     const timeStr = `${String(hour24).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 
     const fd = new FormData();
-    fd.set("name", name.trim() || "My Chart");
+    fd.set("name", name.trim() || DEFAULT_CHART_NAME);
     fd.set("date", dateStr);
     fd.set("time", timeStr);
     fd.set("timeKnown", String(timeKnown));
@@ -320,7 +321,7 @@ function Screen2({ timeVal, onTimeVal, onNext, onBack }: S2Props) {
 
 interface S3Props {
   place: PlaceValue | null;
-  onPlace: (v: PlaceValue) => void;
+  onPlace: (v: PlaceValue | null) => void;
   onBack: () => void;
   onNext: () => void;
 }

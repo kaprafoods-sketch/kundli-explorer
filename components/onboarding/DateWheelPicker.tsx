@@ -15,12 +15,6 @@ function daysInMonth(month: number, year: number) {
   return new Date(year, month, 0).getDate();
 }
 
-const CURRENT_YEAR = new Date().getFullYear();
-const YEARS = Array.from({ length: 100 }, (_, i) => {
-  const y = CURRENT_YEAR - i;
-  return { value: y, label: String(y) };
-});
-
 export interface DateValue { day: number; month: number; year: number; }
 
 interface Props {
@@ -29,8 +23,30 @@ interface Props {
 }
 
 export default function DateWheelPicker({ value, onChange }: Props) {
+  // "Today" is read at render, not module load, so the cap stays correct
+  // even if the page sits open across midnight / New Year.
+  const now = new Date();
+  const today = {
+    day: now.getDate(),
+    month: now.getMonth() + 1,
+    year: now.getFullYear(),
+  };
+
+  // A birth date cannot be in the future (m3): the year wheel already caps
+  // at the current year, so only the current year/month need restricting.
+  const isCurrentYear = value.year === today.year;
+  const isCurrentMonth = isCurrentYear && value.month === today.month;
+  const YEARS = Array.from({ length: 100 }, (_, i) => {
+    const y = today.year - i;
+    return { value: y, label: String(y) };
+  });
+  const MONTH_ITEMS = isCurrentYear
+    ? MONTHS.filter((m) => m.value <= today.month)
+    : MONTHS;
+
   const totalDays = daysInMonth(value.month, value.year);
-  const DAYS = Array.from({ length: totalDays }, (_, i) => ({
+  const maxDay = isCurrentMonth ? Math.min(totalDays, today.day) : totalDays;
+  const DAYS = Array.from({ length: maxDay }, (_, i) => ({
     value: i + 1,
     label: String(i + 1).padStart(2, "0"),
   }));
@@ -40,6 +56,14 @@ export default function DateWheelPicker({ value, onChange }: Props) {
     // Clamp day if month/year changed
     const maxDay = daysInMonth(next.month, next.year);
     if (next.day > maxDay) next.day = maxDay;
+    // Never let the picked date pass today, whatever the wheels offer.
+    const nextDate = new Date(next.year, next.month - 1, next.day);
+    const todayDate = new Date(today.year, today.month - 1, today.day);
+    if (nextDate > todayDate) {
+      next.year = today.year;
+      next.month = today.month;
+      next.day = today.day;
+    }
     onChange(next);
   }
 
@@ -74,7 +98,7 @@ export default function DateWheelPicker({ value, onChange }: Props) {
         <div style={{ width: 1, height: 80, background: "rgba(200,162,74,0.12)" }} />
 
         <WheelPicker
-          items={MONTHS}
+          items={MONTH_ITEMS}
           value={value.month}
           onChange={(v) => set({ month: Number(v) })}
           width={148}

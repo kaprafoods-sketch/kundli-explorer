@@ -1,7 +1,9 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { supabase } from "@/lib/supabase";
+import { supabase, isSupabaseConfigured, abortSignalAfter, SUPABASE_QUERY_TIMEOUT_MS } from "@/lib/supabase";
+import { getEphemeralChart, EPHEMERAL_ID_PREFIX } from "@/lib/ephemeralCharts";
+import { formatDob } from "@/lib/formatDob";
 import type { NatalChart } from "@/lib/astro/computeChart";
 import { computeTransits, type TransitPlanet } from "@/lib/astro/transits";
 import { suggestQuestions, type SuggestedQuestion } from "@/lib/suggestQuestions";
@@ -19,10 +21,52 @@ interface Props {
 export default async function ChartPage({ params }: Props) {
   const { id } = await params;
 
-  const [{ data: record, error }, jar] = await Promise.all([
-    supabase.from("Chart").select("*").eq("id", id).single(),
-    cookies(),
-  ]);
+  // Key-free path: an `eph_` id lives in the in-memory ephemeral store
+  // (created by createChartAction when Supabase is not configured) —
+  // check it before any Supabase gate or query.
+  let ephemeralRecord: ChartRow | null = null;
+  if (id.startsWith(EPHEMERAL_ID_PREFIX)) {
+    ephemeralRecord = getEphemeralChart(id);
+    if (!ephemeralRecord) notFound();
+  }
+
+  // B1: with no Supabase keys there is no database to read — 404 at once
+  // instead of touching the network (the old module-scope client threw
+  // at import time; the lazy client would otherwise resolve this query
+  // to a not-configured error, which lands on the same notFound() below).
+  if (!ephemeralRecord && !isSupabaseConfigured()) notFound();
+
+  let record: ChartRow | null = null;
+  let error: unknown = null;
+  if (ephemeralRecord) {
+    // Key-free chart: no database involved at all.
+    record = ephemeralRecord;
+  } else {
+    // M3: the Supabase round-trip can stall indefinitely — postgrest-js
+    // sets no default timeout, and `.single()` on a missing row only
+    // settles once the transport answers, so a blackholed connection
+    // (paused project, unreachable host) hung this handler forever. Abort
+    // after SUPABASE_QUERY_TIMEOUT_MS and fall through to notFound().
+    // Note: postgrest-js re-throws AbortError instead of converting it to
+    // an error result, so the await must be in try/catch.
+    const { signal, cancel } = abortSignalAfter(SUPABASE_QUERY_TIMEOUT_MS);
+    try {
+      const res = await supabase
+        .from("Chart")
+        .select("*")
+        .eq("id", id)
+        .abortSignal(signal)
+        .single();
+      record = res.data as ChartRow | null;
+      error = res.error;
+    } catch (e) {
+      // Timeout (AbortError) or a transport failure: treat as "no chart".
+      error = e;
+    } finally {
+      cancel();
+    }
+  }
+  const jar = await cookies();
 
   if (error || !record) notFound();
 
@@ -36,6 +80,17 @@ export default async function ChartPage({ params }: Props) {
   if (record.ownerToken && record.ownerToken !== ownerToken) notFound();
 
   const chart = record.data as NatalChart;
+  // X1: a row whose `data` is null / malformed (manual DB edit, future
+  // schema change) used to crash the render below (`chart.meta.name`,
+  // `computeTransits(chart.lagnaSign)`). Treat it as "no chart".
+  if (
+    !chart ||
+    typeof chart.lagnaSign !== "number" ||
+    !Array.isArray(chart.placements)
+  ) {
+    console.error("[chart] row has malformed chart data; returning 404:", id);
+    notFound();
+  }
   const interests = (record.interests ?? []) as LifeAreaId[];
 
   // ── Merit-based starter chips (Phase 2A) ────────────────────────
@@ -86,11 +141,11 @@ export default async function ChartPage({ params }: Props) {
         {/* Chart meta — center */}
         <div className="flex flex-col items-center min-w-0 flex-1">
           <span className="text-sm font-semibold truncate max-w-[180px]" style={{ color: "var(--parchment)" }}>
-            {chart.meta.name}
+            {chart.meta?.name ?? "Chart"}
           </span>
           <span className="text-xs" style={{ color: "var(--muted)" }}>
-            {record.dob.split("T")[0]} · {chart.meta.tz}
-            {chart.meta.lagnaUncertain && (
+            {formatDob(record.dob)} · {chart.meta?.tz ?? "—"}
+            {chart.meta?.lagnaUncertain && (
               <span className="ml-2 text-xs" style={{ color: "var(--weak)" }}>
                 (Lagna uncertain)
               </span>

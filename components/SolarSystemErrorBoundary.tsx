@@ -3,15 +3,16 @@
 /**
  * Error boundary for the 3D hero (SolarSystemHero).
  *
- * Root cause it guards: drei's `<Environment preset="night"/>` fetches
- * `dikhololo_night_1k.hdr` from the pmndrs CDN (raw.githack) at runtime.
- * When that fetch fails (CDN blocked/down), the error propagates through
- * Suspense and — with no boundary — takes down the whole page (white screen).
+ * Root cause it guards: the 3D scene's environment/HDR load (the HDR is
+ * self-hosted under public/ since 2026-12-06; previously drei's
+ * `<Environment preset="night"/>` fetched it from the pmndrs CDN at
+ * runtime). When that load fails, the error propagates through Suspense
+ * and — with no boundary — takes down the whole page (white screen).
  *
  * With this boundary, the failure is contained to the hero layer: the page
  * content stays usable and a static, intentional-looking 2D night-sky
  * fallback (SVG starfield + stylized graha dots) replaces the 3D scene.
- * The 3D hero is untouched and keeps working whenever the CDN is healthy.
+ * The 3D hero is untouched and keeps working whenever the HDR load succeeds.
  */
 
 import { Component, useMemo, type ErrorInfo, type ReactNode } from "react";
@@ -191,9 +192,8 @@ export default class SolarSystemErrorBoundary extends Component<
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
     // Permanent instrumentation: log the failure; the page itself stays usable.
-    // eslint-disable-next-line no-console
     console.error(
-      "[SolarSystemHero] 3D scene failed to render (likely the pmndrs CDN HDR fetch); showing static fallback.",
+      "[SolarSystemHero] 3D scene failed to render; showing static fallback.",
       error,
       errorInfo
     );

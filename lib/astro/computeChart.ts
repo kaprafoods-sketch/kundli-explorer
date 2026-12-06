@@ -1,8 +1,12 @@
 "use server";
 
+// MUST stay the first import: lib/geoTzEnv sets GEO_TZ_DATA_PATH before
+// geo-tz initializes (see that file — do not reorder these imports).
+import "@/lib/geoTzEnv";
 import { find as geoTzFind } from "geo-tz";
 import { DateTime } from "luxon";
 import path from "path";
+import { createRequire } from "node:module";
 import {
   kb,
   GRAHA_IDS,
@@ -15,13 +19,18 @@ import {
 
 // ── Swiss Ephemeris setup ──────────────────────────────────────────────────
 
+// sweph is a CJS native binding, loaded lazily so the module can be
+// imported without pulling the native code into the client/edge bundle.
+// Loaded via createRequire (not a bare require()) to satisfy lint.
+const loadCjs = createRequire(path.join(process.cwd(), "package.json"));
+
 let sweInitialized = false;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let swe: any;
 
 function getSwe() {
   if (!swe) {
-    swe = require("sweph");
+    swe = loadCjs("sweph");
     if (!sweInitialized) {
       const ephePath = path.join(process.cwd(), "ephe");
       swe.set_ephe_path(ephePath);
@@ -175,7 +184,7 @@ function computeDasha(
   }
 
   // Repeat to cover full 120 years (in case of late birth dasha)
-  let maxEnd = DateTime.fromISO(timeline[timeline.length - 1].end, { zone: "utc" });
+  const maxEnd = DateTime.fromISO(timeline[timeline.length - 1].end, { zone: "utc" });
   let loopStart = maxEnd;
   if (maxEnd.diff(birthDate, "years").years < 110) {
     let lordIdx = (startLordIdx + dashaOrder.length) % dashaOrder.length;
@@ -264,7 +273,88 @@ export interface ChartInput {
   ayanamsha?: Ayanamsha;
 }
 
+/**
+ * Defense-in-depth validation at the engine boundary (m9). The server
+ * action validates first, but a direct caller must get an explicit error
+ * naming the bad input — not a crash downstream in Luxon `toISO()` or a
+ * silently wrong chart.
+ */
+function validateChartInput(input: ChartInput): void {
+  const { name, year, month, day, hour, minute, lat, lon, timeKnown, ayanamsha } = input;
+  if (typeof name !== "string" || !name.trim()) {
+    throw new Error("computeChart: name must be a non-empty string.");
+  }
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    throw new Error("computeChart: year, month and day must be whole numbers.");
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    throw new Error(`computeChart: invalid birth date ${year}-${month}-${day}.`);
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    throw new Error(`computeChart: ${year}-${month}-${day} is not a real calendar date.`);
+  }
+  // hour/minute are forced to noon when the time is unknown, so they are
+  // only validated when the caller claims the time is known.
+  if (timeKnown) {
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+      throw new Error("computeChart: hour must be a whole number between 0 and 23.");
+    }
+    if (!Number.isInteger(minute) || minute < 0 || minute > 59) {
+      throw new Error("computeChart: minute must be a whole number between 0 and 59.");
+    }
+  }
+  if (typeof lat !== "number" || Number.isNaN(lat) || lat < -90 || lat > 90) {
+    throw new Error("computeChart: latitude must be a number between −90 and 90.");
+  }
+  if (typeof lon !== "number" || Number.isNaN(lon) || lon < -180 || lon > 180) {
+    throw new Error("computeChart: longitude must be a number between −180 and 180.");
+  }
+  if (ayanamsha !== undefined && !(ayanamsha in AYANAMSHA_MODES)) {
+    throw new Error(`computeChart: unknown ayanamsha "${ayanamsha}".`);
+  }
+}
+
+/**
+ * `sweph.calc_ut` signals failure with `flag < 0` and zeroed `data` — the
+ * old code read `data[0]` unchecked, so a failed calc (e.g. a date outside
+ * the ephemeris files' range) silently produced a 0° longitude chart.
+ * Note: a non-empty `error` string alone is NOT failure — sweph also uses
+ * it for the benign "using Moshier eph." fallback warning, which still
+ * returns valid positions.
+ */
+function calcLongitude(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  s: any,
+  jd: number,
+  bodyId: number,
+  flags: number,
+  label: string
+): { lon: number; speed: number } {
+  const result = s.calc_ut(jd, bodyId, flags);
+  if (
+    result.flag < 0 ||
+    !result.data ||
+    result.data.length < 4 ||
+    !Number.isFinite(result.data[0])
+  ) {
+    throw new Error(
+      `computeChart: ephemeris calculation failed for ${label}` +
+        (result.error ? `: ${result.error}` : ".")
+    );
+  }
+  return {
+    lon: ((result.data[0] % 360) + 360) % 360,
+    speed: result.data[3],
+  };
+}
+
 export async function computeChart(input: ChartInput): Promise<NatalChart> {
+  validateChartInput(input);
   const {
     name, year, month, day, lat, lon, timeKnown,
     ayanamsha = "LAHIRI",
@@ -281,8 +371,16 @@ export async function computeChart(input: ChartInput): Promise<NatalChart> {
     { year, month, day, hour, minute, second: 0 },
     { zone: tz }
   );
+  if (!localDt.isValid) {
+    throw new Error(
+      `computeChart: could not resolve the birth time ${year}-${month}-${day} ${hour}:${minute} in timezone ${tz}.`
+    );
+  }
   const utcDt = localDt.toUTC();
-  const tobUTC = utcDt.toISO()!;
+  const tobUTC = utcDt.toISO();
+  if (!tobUTC) {
+    throw new Error("computeChart: could not convert the birth time to UTC.");
+  }
   const dob = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 
   // 2. Julian Day (UT)
@@ -308,11 +406,7 @@ export async function computeChart(input: ChartInput): Promise<NatalChart> {
 
   for (const gid of GRAHA_IDS.filter((g) => g !== "ketu")) {
     const bodyId = bodyIds[gid];
-    const result = s.calc_ut(jd, bodyId, FLAGS);
-    rawPlanets[gid] = {
-      lon: ((result.data[0] % 360) + 360) % 360,
-      speed: result.data[3],
-    };
+    rawPlanets[gid] = calcLongitude(s, jd, bodyId, FLAGS, gid);
   }
 
   // Ketu = Rahu + 180
@@ -323,7 +417,11 @@ export async function computeChart(input: ChartInput): Promise<NatalChart> {
 
   // 5. Ascendant via whole-sign house system
   const housesResult = s.houses_ex(jd, c.SEFLG_SIDEREAL, lat, lon, "W");
-  const ascLon: number = ((housesResult.data.points[0] % 360) + 360) % 360;
+  const ascPoints = housesResult.data?.points;
+  if (!ascPoints || !Number.isFinite(ascPoints[0])) {
+    throw new Error("computeChart: could not compute the ascendant for this birth place.");
+  }
+  const ascLon: number = ((ascPoints[0] % 360) + 360) % 360;
 
   const lagnaSign = Math.floor(ascLon / 30) + 1;
   const ascSign = signFromNumber(lagnaSign);
@@ -475,7 +573,7 @@ export async function computeChart(input: ChartInput): Promise<NatalChart> {
 /** Compute tropical positions for validation comparison (no sidereal flag) */
 export async function computeTropicalPositions(
   year: number, month: number, day: number,
-  hour: number, minute: number, lat: number, lon: number
+  hour: number, minute: number
 ): Promise<Record<GrahaId, number>> {
   const s = getSwe();
   const c = s.constants;
@@ -484,8 +582,7 @@ export async function computeTropicalPositions(
   const ids = getBodyIds();
   const result: Record<GrahaId, number> = {} as never;
   for (const gid of GRAHA_IDS.filter((g) => g !== "ketu")) {
-    const r = s.calc_ut(jd, ids[gid], FLAGS);
-    result[gid] = ((r.data[0] % 360) + 360) % 360;
+    result[gid] = calcLongitude(s, jd, ids[gid], FLAGS, gid).lon;
   }
   result.ketu = (result.rahu + 180) % 360;
   return result;

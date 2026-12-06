@@ -30,38 +30,49 @@ export default function ReadingFeedback({ chartId, content }: Props) {
   const [reason, setReason] = useState<string | null>(null);
   const [useful, setUseful] = useState<boolean | null>(null);
   const [sending, setSending] = useState(false);
+  // True only after a failed POST — the success copy is never shown then,
+  // and the rating/reason state is reset so the user can retry.
+  const [saveFailed, setSaveFailed] = useState(false);
 
-  async function post(payload: Record<string, unknown>) {
+  async function post(payload: Record<string, unknown>): Promise<boolean> {
     setSending(true);
+    setSaveFailed(false);
     try {
-      await fetch("/api/graha-ai/feedback", {
+      const res = await fetch("/api/graha-ai/feedback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chartId, content, ...payload }),
       });
+      if (!res.ok) {
+        setSaveFailed(true);
+        return false;
+      }
+      return true;
     } catch {
       // Silent — feedback is best-effort and must never disrupt the reading.
+      setSaveFailed(true);
+      return false;
     } finally {
       setSending(false);
     }
   }
 
-  function choose(r: Rating) {
+  async function choose(r: Rating) {
     if (sending) return;
     setRating(r);
-    post({ rating: r });
+    if (!(await post({ rating: r }))) setRating(null);
   }
 
-  function chooseReason(id: string) {
+  async function chooseReason(id: string) {
     if (sending) return;
     setReason(id);
-    post({ rating: "not_quite", ratingReason: id });
+    if (!(await post({ rating: "not_quite", ratingReason: id }))) setReason(null);
   }
 
-  function chooseUseful(v: boolean) {
+  async function chooseUseful(v: boolean) {
     if (sending) return;
     setUseful(v);
-    post({ useful: v });
+    if (!(await post({ useful: v }))) setUseful(null);
   }
 
   return (
@@ -122,6 +133,13 @@ export default function ReadingFeedback({ chartId, content }: Props) {
             <span style={metaStyle}>Thanks — that helps us improve ✦</span>
           )}
         </div>
+      )}
+
+      {/* Shown only when a POST failed — success copy is never shown then. */}
+      {saveFailed && (
+        <span style={{ ...metaStyle, color: "var(--weak)" }}>
+          Couldn&apos;t save that — please try again.
+        </span>
       )}
     </div>
   );
