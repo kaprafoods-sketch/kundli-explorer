@@ -17,6 +17,7 @@ import {
   ipFromHeaders,
   CREATE_CHART_RATE_LIMIT,
 } from "@/lib/rateLimit";
+import { trackAnalyticsEvent } from "@/lib/analytics";
 
 // The validation schema lives in lib/validation.ts (plain module): a
 // "use server" file may only export async functions, so the zod object
@@ -155,6 +156,10 @@ export async function createChartAction(formData: FormData) {
       depth,
       intentNote,
     });
+    // Analytics (Phase 0): the wizard completed on the key-free path.
+    // Fires before the redirect below (redirect throws, so anything
+    // after it never runs). No props: the event carries no identifiers.
+    trackAnalyticsEvent("onboarding_completed");
     redirect(`/chart/${ephemeralId}`);
   }
 
@@ -202,6 +207,10 @@ export async function createChartAction(formData: FormData) {
     console.error("[createChartAction] insert returned no error but no record.");
     throw new Error(SAVE_FAILED_MESSAGE);
   }
+
+  // Analytics (Phase 0): the wizard completed and the chart persisted.
+  // Fires before the redirect below (redirect throws). No props.
+  trackAnalyticsEvent("onboarding_completed");
 
   redirect(`/chart/${record.id}`);
 }

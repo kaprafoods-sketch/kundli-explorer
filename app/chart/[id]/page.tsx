@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { after } from "next/server";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { supabase, isSupabaseConfigured, abortSignalAfter, SUPABASE_QUERY_TIMEOUT_MS } from "@/lib/supabase";
@@ -12,6 +13,7 @@ import ChartExplorer from "@/components/chart/ChartExplorer";
 import ProfileSwitcher from "@/components/ProfileSwitcher";
 import Logo from "@/components/Logo";
 import { listMyProfiles } from "@/app/actions/profiles";
+import { maybeTrackReturnVisit } from "@/lib/analytics";
 import type { ChartRow } from "@/lib/types";
 
 interface Props {
@@ -114,6 +116,24 @@ export default async function ChartPage({ params }: Props) {
   // Load profiles for the switcher (only if the visitor has a token)
   const hasToken = !!jar.get("kx_owner")?.value;
   const profiles: ChartRow[] = hasToken ? await listMyProfiles() : [];
+
+  // ── 7-day return visit (Phase 0 analytics) ────────────────────────
+  // `profiles` is this visitor's chart list, newest first, so the last
+  // entry is their earliest chart. A return counts when that earliest
+  // chart is at least 7 days old. Runs in `after()` so it never delays
+  // the page, and only plain values (token, date string) are closed
+  // over — request APIs cannot be read inside an `after()` callback in
+  // a Server Component. The event is deduped to at most once per owner
+  // per 7 days (see lib/analytics.ts). Ephemeral charts expire after
+  // 24h, so they can never be a 7-day return; with no profiles there is
+  // nothing to count. Analytics failures must never break the page.
+  if (hasToken && profiles.length > 0) {
+    const earliestCreatedAt = profiles[profiles.length - 1]?.createdAt;
+    const visitorToken = jar.get("kx_owner")?.value;
+    after(() => {
+      void maybeTrackReturnVisit(visitorToken, earliestCreatedAt);
+    });
+  }
 
   return (
     <main className="min-h-screen" style={{ background: "var(--bg)" }}>

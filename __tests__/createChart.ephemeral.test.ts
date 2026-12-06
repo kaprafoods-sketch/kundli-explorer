@@ -94,6 +94,16 @@ import {
   isChartPersistenceConfigured,
   EPHEMERAL_ID_PREFIX,
 } from "@/lib/ephemeralCharts";
+import {
+  setAnalyticsSink,
+  resetAnalyticsSink,
+  type AnalyticsEventName,
+  type AnalyticsProps,
+} from "@/lib/analytics";
+
+// Analytics (Phase 0): onboarding_completed must fire after a successful
+// persist AND on the key-free ephemeral path, and never on a failed save.
+let capturedEvents: [AnalyticsEventName, AnalyticsProps][] = [];
 
 function validForm(): FormData {
   const fd = new FormData();
@@ -133,9 +143,16 @@ beforeEach(() => {
     data: { id: "11111111-2222-3333-4444-555555555555" },
     error: null,
   };
+  capturedEvents = [];
+  setAnalyticsSink({
+    track: (event, props) => {
+      capturedEvents.push([event, props]);
+    },
+  });
 });
 
 afterEach(() => {
+  resetAnalyticsSink();
   if (OLD_URL !== undefined) process.env.SUPABASE_URL = OLD_URL;
   else delete process.env.SUPABASE_URL;
   if (OLD_KEY !== undefined) process.env.SUPABASE_SERVICE_KEY = OLD_KEY;
@@ -160,6 +177,7 @@ describe("createChartAction — key-free (ephemeral) path", () => {
     expect(row!.dob).toBe("1990-05-15T08:30");
     expect(row!.data).toBe(mocks.fakeChart);
     expect(row!.interests).toEqual(["career", "health"]);
+    expect(capturedEvents).toEqual([["onboarding_completed", {}]]);
   });
 });
 
@@ -176,6 +194,7 @@ describe("createChartAction — persisted path", () => {
     expect(payload.name).toBe("Aarav Sharma");
     expect(payload.dob).toBe("1990-05-15T08:30");
     expect(getEphemeralChart("eph_does-not-exist")).toBeNull();
+    expect(capturedEvents).toEqual([["onboarding_completed", {}]]);
   });
 
   it("maps an insert error to the generic user-safe message (m4)", async () => {
@@ -194,6 +213,7 @@ describe("createChartAction — persisted path", () => {
     }
     expect(message).toBe("We couldn't save your chart. Please try again in a moment.");
     expect(message).not.toMatch(/relation|does not exist/);
+    expect(capturedEvents).toEqual([]);
   });
 });
 

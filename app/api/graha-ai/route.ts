@@ -16,6 +16,11 @@ import {
   composeHouseReading,
   composeLagnaReading,
 } from "@/lib/interpret";
+import {
+  trackAnalyticsEvent,
+  createTtftTimer,
+  isFirstAiQuestion,
+} from "@/lib/analytics";
 import type { NatalChart } from "@/lib/astro/computeChart";
 import type { GrahaId } from "@/lib/kb";
 
@@ -112,6 +117,12 @@ Center your answers on the Lagna/Ascendant unless the user explicitly asks about
 // ── Route handler ─────────────────────────────────────────────────────────────
 
 export async function POST(req: NextRequest) {
+  // Analytics (Phase 0): TTFT is measured from request start to the first
+  // streamed token (see the stream loop below). The timer is created here
+  // so the DB work above the stream counts toward the wait the user feels.
+  const requestStartedAtMs = Date.now();
+  const ttft = createTtftTimer(requestStartedAtMs);
+
   const ai = getGemini();
   if (!ai) return new Response("GEMINI_API_KEY not configured", { status: 503 });
 
@@ -199,7 +210,10 @@ export async function POST(req: NextRequest) {
     (focus ? buildFocusBlock(focus, chart) : "");
 
   // Load thread history — a failure here must not kill the reply.
+  // `historyLoadedOk` is the once-per-chart guard for the first-question
+  // event: a failed load must not look like "no earlier questions".
   let history: { role: string; content: string }[] = [];
+  let historyLoadedOk = false;
   try {
     const res = await supabase
       .from("TutorMessage")
@@ -210,7 +224,12 @@ export async function POST(req: NextRequest) {
       .order("createdAt", { ascending: false })
       .limit(30)
       .abortSignal(signal);
-    history = ((res.data ?? []) as { role: string; content: string }[]).reverse();
+    if (res.error) {
+      console.error("graha-ai history load failed:", res.error);
+    } else {
+      history = ((res.data ?? []) as { role: string; content: string }[]).reverse();
+      historyLoadedOk = true;
+    }
   } catch (e) {
     if (e instanceof Error && e.name === "AbortError") {
       cancel();
@@ -235,6 +254,15 @@ export async function POST(req: NextRequest) {
   }
   cancel();
 
+  // Analytics (Phase 0): the question was received and the history load
+  // above returned zero messages, so this is the chart's first Graha AI
+  // question. Fires once per chart by construction: any earlier question
+  // would appear in the history. Fired here, before streaming, so a
+  // stream failure does not lose the count.
+  if (isFirstAiQuestion(historyLoadedOk, history.length)) {
+    trackAnalyticsEvent("chart_first_ai_question");
+  }
+
   const contents = [
     ...((history ?? []).map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
@@ -257,6 +285,11 @@ export async function POST(req: NextRequest) {
         for await (const chunk of response) {
           const text = chunk.text;
           if (text) {
+            // Analytics (Phase 0): time from request start to first
+            // streamed token, reported as the raw millisecond value.
+            // The timer returns a value only for the first chunk.
+            const ms = ttft.markFirstToken();
+            if (ms !== null) trackAnalyticsEvent("ai_first_token_ms", { ms });
             fullReply += text;
             controller.enqueue(new TextEncoder().encode(text));
           }
